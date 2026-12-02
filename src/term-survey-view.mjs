@@ -61,6 +61,36 @@ export function buildTermSurveyView({ survey = null, segments = [], termAssets =
     if (key) reviewBySource.set(key, item);
   }
   const libraries = libraryIndex(termAssets);
+  // 正式库已登记的术语在人工终稿里改了写法：不属于翻译期标记术语，但同样要能看到
+  // "库里登记什么 / 终稿实际写成什么 / 回填如何处理"，所以单独生成行接到列表末尾。
+  const conflictRows = (Array.isArray(review?.conflicts) ? review.conflicts : []).map((item) => {
+    const source = text(item?.source);
+    if (!source) return null;
+    const libraryTarget = text(item?.libraryTarget);
+    const humanTarget = text(item?.humanTarget);
+    const samples = (Array.isArray(item?.segments) ? item.segments : []).slice(0, MAX_SAMPLES).map((segment) => ({
+      id: String(segment?.id || ""),
+      machine: clip(segment?.machineTranslation),
+      human: clip(segment?.humanFinal),
+      machineAdopted: false
+    }));
+    const count = Number(item?.count) || samples.length;
+    const registered = pickLibraryEntry(libraries.get(normalizeSource(source)) || []);
+    return {
+      source,
+      suggestedTarget: humanTarget || libraryTarget,
+      markId: "",
+      initialTarget: libraryTarget,
+      tm: null,
+      confidence: 0,
+      reason: clip(item?.reason, 160),
+      machine: { matched: count, adopted: 0, samples },
+      human: { reviewed: true, segments: count, kept: 0 },
+      library: { found: Boolean(libraryTarget), target: libraryTarget || registered?.target || "", status: registered?.status || "" },
+      outcome: { action: text(item?.action) || "pending_review", target: humanTarget || libraryTarget, reason: clip(item?.reason, 160), libraryName: text(review?.stats?.libraryName) },
+      registeredConflict: true
+    };
+  }).filter(Boolean);
   const selectable = (Array.isArray(segments) ? segments : []).filter((segment) => segment?.selected !== false);
   const terms = surveyed.map((item) => {
     const source = text(item?.source);
@@ -101,16 +131,18 @@ export function buildTermSurveyView({ survey = null, segments = [], termAssets =
         : null
     };
   });
+  const allTerms = [...terms, ...conflictRows];
   const stats = {
-    total: terms.length,
-    adopted: terms.filter((item) => item.machine.adopted > 0).length,
-    missingInMachine: terms.filter((item) => item.machine.matched > 0 && item.machine.adopted === 0).length,
-    unlocated: terms.filter((item) => item.machine.matched === 0).length,
-    inLibrary: terms.filter((item) => item.library.found).length,
-    reviewed: terms.filter((item) => item.human.reviewed).length,
-    autoWritten: terms.filter((item) => item.outcome?.action === "auto_written").length,
-    pendingReview: terms.filter((item) => item.outcome?.action === "pending_review").length,
-    skipped: terms.filter((item) => item.outcome?.action === "skipped").length
+    total: allTerms.length,
+    adopted: allTerms.filter((item) => item.machine.adopted > 0).length,
+    missingInMachine: allTerms.filter((item) => item.machine.matched > 0 && item.machine.adopted === 0).length,
+    unlocated: allTerms.filter((item) => item.machine.matched === 0).length,
+    inLibrary: allTerms.filter((item) => item.library.found).length,
+    reviewed: allTerms.filter((item) => item.human.reviewed).length,
+    autoWritten: allTerms.filter((item) => item.outcome?.action === "auto_written").length,
+    pendingReview: allTerms.filter((item) => item.outcome?.action === "pending_review").length,
+    skipped: allTerms.filter((item) => item.outcome?.action === "skipped").length,
+    registeredConflicts: conflictRows.length
   };
   return {
     version: Number(survey?.version) || 1,
@@ -121,6 +153,6 @@ export function buildTermSurveyView({ survey = null, segments = [], termAssets =
     repair: survey?.repair || null,
     review: review ? { at: text(review.at), stats: review.stats || null } : null,
     stats,
-    terms
+    terms: allTerms
   };
 }

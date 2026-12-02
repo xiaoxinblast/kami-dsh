@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { alignSurveyToHumanFinal, decideTermWrite, normalizeSurveyTerms, parseTermAlign, pendingCandidateFromUnresolved, pendingReason, surveyPairs, termRepairQaFailureReason } from "../src/term-survey.mjs";
+import { alignSurveyToHumanFinal, decideTermWrite, findRegisteredTermConflicts, normalizeSurveyTerms, parseTermAlign, pendingCandidateFromRegisteredConflict, pendingCandidateFromUnresolved, pendingReason, surveyPairs, termRepairQaFailureReason } from "../src/term-survey.mjs";
 
 /**
  * 翻译期术语普查 + 回填确认。核心安全边界：模型只负责"哪个词像术语"，
@@ -122,4 +122,59 @@ test("术语修订的 QA 未通过要带上具体原因", () => {
   assert.match(termRepairQaFailureReason({ aiQa: { used: true, status: "review", score: 72 }, issues: [{ message: "数字 15% 丢失" }, { message: "语气过强" }] }),
     /模型 QA 未通过（72 分）：数字 15% 丢失；语气过强；已保留原译文/u);
   assert.match(termRepairQaFailureReason({ aiQa: { used: true, status: "review" } }), /状态：review/u);
+});
+
+test("正式库已登记的术语被人工终稿改译时，回填能发现差异", () => {
+  const terms = [
+    { source: "スキルコア", target: "技能核心" },
+    { source: "ヤマスキー絶壁", target: "亚马斯基峭壁" },
+    { source: "PRIVACY & DATA", target: "隐私与数据", preserveOriginal: true }
+  ];
+  const pairs = [
+    { id: "seg-1", source: "スキルコアを解放する", machineTranslation: "解锁技能核心", humanFinal: "解放技能晶核" },
+    { id: "seg-2", source: "ヤマスキー絶壁へ", machineTranslation: "前往亚马斯基峭壁", humanFinal: "前往亚马斯基峭壁" },
+    { id: "seg-3", source: "PRIVACY & DATA を確認", machineTranslation: "确认隐私与数据", humanFinal: "确认隐私与数据" }
+  ];
+  const conflicts = findRegisteredTermConflicts({ terms, pairs });
+  assert.deepEqual(conflicts.map((item) => item.source), ["スキルコア", "PRIVACY & DATA"]);
+  assert.equal(conflicts[0].libraryTarget, "技能核心", "冲突要带库中译法，待审页才能对照");
+  assert.equal(conflicts[0].count, 1);
+  assert.equal(conflicts[0].segments[0].humanFinal, "解放技能晶核", "证据要带人工终稿片段");
+  assert.equal(conflicts[1].preserveOriginal, true, "要求原文照抄的术语没照抄也要报出来");
+});
+
+test("已登记术语检测：终稿采用库中译法不报冲突，别名命中不误报", () => {
+  const terms = [{ source: "スキルコア", target: "技能核心", aliases: ["コア"] }];
+  assert.deepEqual(findRegisteredTermConflicts({ terms, pairs: [{ id: "seg-1", source: "スキルコアを解放", humanFinal: "解放技能核心" }] }), []);
+  // 正名没在原文里出现、只命中别名的段落不生成冲突：无法用正名复核终稿原文。
+  assert.deepEqual(findRegisteredTermConflicts({ terms, pairs: [{ id: "seg-2", source: "コアを起動", humanFinal: "启动晶核" }] }), []);
+  // 同一个源词有多条版本时，终稿采用任一登记译法都算一致。
+  const multi = [{ source: "スキルコア", target: "技能核心" }, { source: "スキルコア", target: "技能晶核" }];
+  assert.deepEqual(findRegisteredTermConflicts({ terms: multi, pairs: [{ id: "seg-4", source: "スキルコアを解放", humanFinal: "解放技能晶核" }] }), []);
+  const conflicts = findRegisteredTermConflicts({ terms, pairs: [{ id: "seg-3", source: "スキルコアを解放", humanFinal: "解放技能晶核" }] });
+  assert.equal(findRegisteredTermConflicts({ terms, pairs: [{ id: "seg-3", source: "スキルコアを解放", humanFinal: "解放技能晶核" }], skipSources: ["スキルコア"] }).length, 0, "已由翻译期普查处理的词不重复报");
+  assert.equal(conflicts.length, 1);
+});
+
+test("已登记术语检测：同源多版本用了第三个写法时带全部库中译法", () => {
+  const terms = [{ source: "スキルコア", target: "技能核心" }, { source: "スキルコア", target: "技能晶核" }];
+  const [conflict] = findRegisteredTermConflicts({ terms, pairs: [{ id: "seg-5", source: "スキルコアを解放", humanFinal: "解放技能之核" }] });
+  assert.equal(conflict.source, "スキルコア");
+  assert.deepEqual(conflict.libraryTargets, ["技能核心", "技能晶核"]);
+  assert.equal(conflict.libraryTarget, "技能核心", "主展示用第一条登记译法");
+});
+
+test("已登记术语冲突定位不到终稿写法时，转成待审候选而不是自动改库", () => {
+  const record = pendingCandidateFromRegisteredConflict({
+    source: "スキルコア", libraryTarget: "技能核心",
+    segmentSource: "スキルコアを解放する", humanFinal: "解放技能晶核",
+    reason: "正式术语库登记为「技能核心」，人工终稿未采用且未能定位终稿实际写法，请核对"
+  }, { locale: "zh-CN", contentType: "general", domain: "game", project: "p-1", batchId: "b-1", filename: "review.xliff" });
+  assert.equal(record.target, "技能核心", "先保留库中译法，用户确认后再改");
+  assert.equal(record.proposalAction, "needs_review");
+  assert.equal(record.candidateOrigin, "term-survey:registered-conflict");
+  assert.match(record.reason, /正式术语库登记为「技能核心」/u);
+  assert.equal(record.evidence.type, "registered_term_differs");
+  assert.equal(record.evidence.targetExcerpt, "解放技能晶核");
+  assert.equal(pendingCandidateFromRegisteredConflict({ source: "", libraryTarget: "技能核心" }, { locale: "zh-CN" }), null);
 });

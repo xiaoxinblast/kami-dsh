@@ -113,6 +113,62 @@ export function alignSurveyToHumanFinal({ terms = [], pairs = [] } = {}) {
 }
 
 /**
+ * 正式术语库里已登记的源词，在人工终稿里没有采用库中译法的段落。
+ *
+ * 翻译期普查会跳过库里已有的源词（工作术语也不收这类词），所以这些词从来不会
+ * 出现在普查候选里；人工终稿改了译法时，回填必须单独核对，否则正式库会一直停留在
+ * 旧译法。这里只负责找证据，不决定能否改库：冲突一律进待审核，绝不自动覆盖正式术语。
+ *
+ * 只按正名匹配，不按别名匹配：别名命中的段落无法用正名复核终稿原文，交给人工处理。
+ */
+export function findRegisteredTermConflicts({ terms = [], pairs = [], skipSources = [] } = {}) {
+  const skipped = new Set((Array.isArray(skipSources) ? skipSources : []).map(normalizeSource).filter(Boolean));
+  // 同一个源词可能有多条版本：终稿采用其中任一登记译法都算一致，不能因为版本顺序误报冲突。
+  const groups = new Map();
+  for (const term of Array.isArray(terms) ? terms : []) {
+    const source = text(term?.source);
+    const target = text(term?.target);
+    if (!source || !target) continue;
+    const key = normalizeSource(source);
+    if (!key || skipped.has(key)) continue;
+    const group = groups.get(key) || { source, targets: [], preserveOriginal: false };
+    if (!group.targets.includes(target)) group.targets.push(target);
+    if (term.preserveOriginal === true) group.preserveOriginal = true;
+    groups.set(key, group);
+  }
+  const conflicts = [];
+  for (const group of groups.values()) {
+    const hits = [];
+    for (const pair of Array.isArray(pairs) ? pairs : []) {
+      const segmentSource = text(pair?.source);
+      const humanFinal = text(pair?.humanFinal);
+      if (!segmentSource || !humanFinal || !textContainsTerm(segmentSource, group.source)) continue;
+      // preserveOriginal 的术语要求原文照抄，期望写法是源词本身；否则接受任一库中译法。
+      const matched = group.preserveOriginal
+        ? textContainsTerm(humanFinal, group.source)
+        : group.targets.some((target) => textContainsTerm(humanFinal, target));
+      if (matched) continue;
+      hits.push({
+        id: text(pair?.id),
+        source: segmentSource,
+        machineTranslation: text(pair?.machineTranslation),
+        humanFinal
+      });
+    }
+    if (!hits.length) continue;
+    conflicts.push({
+      source: group.source,
+      libraryTarget: group.targets[0],
+      libraryTargets: group.targets,
+      preserveOriginal: group.preserveOriginal,
+      count: hits.length,
+      segments: hits.slice(0, 20)
+    });
+  }
+  return conflicts;
+}
+
+/**
  * 入库分流：库里没有该源词、终稿译法已核实且形态合规时允许自动写入。
  * 人工改过的译法还需高置信对齐；其余进待审核，并给出可见的中文原因。
  */
@@ -332,4 +388,24 @@ export function pendingCandidateFromUnresolved(input = {}, { locale, contentType
     candidateOrigin: "term-survey:needs-review",
     reasons: ["人工终稿改动了 AI 建议的译法，请核对终稿里的实际写法后入库"]
   };
+}
+
+/**
+ * 正式库已登记的术语在人工终稿里没被采用、又定位不到终稿实际写法时，
+ * 同样不能丢：转成待审核候选，把"库中译法"和终稿片段一起交给人工核对。
+ * 译法先保留库中登记值；用户确认后才会写入正式库。
+ */
+export function pendingCandidateFromRegisteredConflict(input = {}, { locale, contentType = "general", domain = "general", project = "default", batchId = "", filename = "" } = {}) {
+  const source = text(input.source);
+  const libraryTarget = text(input.libraryTarget);
+  if (!source || !libraryTarget || !locale) return null;
+  const reason = text(input.reason) || `正式术语库登记为「${libraryTarget}」，人工终稿未采用该译法，请核对后更新`;
+  const candidate = pendingCandidateFromUnresolved({ source, suggestedTarget: libraryTarget, confidence: input.confidence, segmentSource: input.segmentSource, humanFinal: input.humanFinal }, { locale, contentType, domain, project, batchId, filename });
+  if (!candidate) return null;
+  candidate.provenance = "term-survey:registered-conflict";
+  candidate.candidateOrigin = "term-survey:registered-conflict";
+  candidate.evidence = { ...candidate.evidence, type: "registered_term_differs", reason };
+  candidate.reasons = [reason];
+  candidate.reason = reason;
+  return candidate;
 }

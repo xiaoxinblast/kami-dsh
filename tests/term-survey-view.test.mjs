@@ -72,7 +72,7 @@ test("术语普查视图：机器稿实际用法、人工终稿、库里登记�
 
   assert.deepEqual(view.stats, {
     total: 3, adopted: 2, missingInMachine: 0, unlocated: 1, inLibrary: 1,
-    reviewed: 1, autoWritten: 0, pendingReview: 0, skipped: 1
+    reviewed: 1, autoWritten: 0, pendingReview: 0, skipped: 1, registeredConflicts: 0
   });
 });
 
@@ -101,6 +101,43 @@ test("术语普查视图：人工终稿改掉建议译法时如实标出，自�
   assert.equal(view.stats.reviewed, 1);
 });
 
+test("术语普查视图：正式库已登记的术语被终稿改译时，单列库中译法与终稿写法", () => {
+  const view = buildTermSurveyView({
+    survey: {
+      generatedAt: "2026-09-26T02:00:00.000Z",
+      terms: [],
+      review: {
+        at: "2026-09-26T03:00:00.000Z",
+        stats: { libraryName: "项目术语库", registeredConflicts: 1 },
+        terms: [],
+        conflicts: [{
+          source: "ヤマスキー絶壁",
+          libraryTarget: "亚马斯基峭壁",
+          humanTarget: "亚马斯基绝壁",
+          count: 2,
+          action: "pending_review",
+          reason: "正式术语库登记为「亚马斯基峭壁」，人工终稿改用「亚马斯基绝壁」",
+          segments: [{ id: "seg-3", source: "ヤマスキー絶壁へ", machineTranslation: "前往亚马斯基峭壁", humanFinal: "前往亚马斯基绝壁" }]
+        }]
+      }
+    },
+    segments: [],
+    termAssets: [{ source: "ヤマスキー絶壁", target: "亚马斯基峭壁", status: "approved" }]
+  });
+  assert.equal(view.stats.registeredConflicts, 1);
+  assert.equal(view.stats.total, 1, "冲突行要出现在术语普查列表里，而不是只写进汇总数字");
+  const [term] = view.terms;
+  assert.equal(term.registeredConflict, true);
+  assert.equal(term.source, "ヤマスキー絶壁");
+  assert.equal(term.library.found, true);
+  assert.equal(term.library.target, "亚马斯基峭壁", "库中登记译法要能对照");
+  assert.equal(term.suggestedTarget, "亚马斯基绝壁", "终稿实际写法要显示");
+  assert.equal(term.outcome.action, "pending_review");
+  assert.match(term.outcome.reason, /人工终稿改用「亚马斯基绝壁」/u);
+  assert.equal(term.machine.samples[0].human, "前往亚马斯基绝壁");
+  assert.equal(term.machine.samples[0].machine, "前往亚马斯基峭壁");
+});
+
 test("术语普查接线：手动端点、逐条回填结果落库、界面按状态展示", async () => {
   const [server, script, html, styles] = await Promise.all([
     read("server.mjs"), read("public/app.js"), read("public/index.html"), read("public/styles.css")
@@ -112,6 +149,11 @@ test("术语普查接线：手动端点、逐条回填结果落库、界面按�
   // 回填时把逐条结果写回批次记录，否则界面只能看到汇总数字。
   assert.match(server, /runnerOptions: \{ \.\.\.\(latest\.runnerOptions \|\| \{\}\), termSurvey: \{ \.\.\.survey, terms: surveyed, review \} \}/u);
   assert.match(server, /stats\.items\.push\(\{\n\s+source: candidate\.source,/u);
+  // 正式库已登记术语的终稿差异：回填要单独核对，且只生成待审候选。
+  assert.match(server, /findRegisteredTermConflicts\(\{ terms: assets\.terms \|\| \[\], pairs: updatedPairs/u);
+  assert.match(server, /pendingCandidateFromRegisteredConflict/u);
+  assert.match(server, /conflicts: conflictsReview/u);
+  assert.match(server, /registeredConflictPending/u);
   // 界面：五个分区标签 + 术语普查列表。
   assert.match(html, /data-batch-tab="terms"/u);
   assert.match(html, /id="batchTermSurveyList"/u);

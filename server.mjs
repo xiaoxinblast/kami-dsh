@@ -81,7 +81,7 @@ import { buildReviewReceipt, normalizeReviewDecision } from "./src/review-receip
 import { createRegressionCandidateFromQaCase, decideRegressionCandidate, normalizeGoldSet, normalizeRegressionSuite } from "./src/gold-regression.mjs";
 import { buildGateQueue, decideReleaseGate, evaluateGoldRun, evaluateRegressionRun, gateRefreshDecision, gateRunCoversAssets, resolveGateAssets, selectGateCases, selectGateTargetSkill } from "./src/quality-gate.mjs";
 import { deriveExternalReviewCases, mergeRegressionSources, regressionCaseSetDigest } from "./src/regression-sources.mjs";
-import { alignSurveyToHumanFinal, decideTermWrite, pendingCandidateFromUnresolved, pendingReason, surveyPairs, termRepairQaFailureReason } from "./src/term-survey.mjs";
+import { alignSurveyToHumanFinal, decideTermWrite, findRegisteredTermConflicts, pendingCandidateFromRegisteredConflict, pendingCandidateFromUnresolved, pendingReason, surveyPairs, termRepairQaFailureReason } from "./src/term-survey.mjs";
 import { buildTermSurveyView } from "./src/term-survey-view.mjs";
 import { chunkGateFailures, gateFailureCases, mergeGateReviewReports, termInputsFromReview } from "./src/gate-review.mjs";
 import { buildTrainingExport, datasetToJsonl } from "./src/training-export.mjs";
@@ -3063,13 +3063,12 @@ function segmentRuleIssues({ contextPack, matches, projectSettings, factSchema }
  * 新词以终稿逐字证据或高置信对齐结果入库；已有译法冲突与证据不足进待审核批次。
  */
 async function applyTermSurveyToReview({ run, projectId, filename, applied, scope }) {
-  const stats = { surveyed: 0, confirmed: 0, resolved: 0, autoWritten: 0, pendingReview: 0, skipped: 0, libraryName: "", warning: "", batchId: "" };
+  const stats = { surveyed: 0, confirmed: 0, resolved: 0, autoWritten: 0, pendingReview: 0, skipped: 0, libraryName: "", warning: "", batchId: "", registeredConflicts: 0, registeredConflictResolved: 0, registeredConflictPending: 0 };
   const surveyed = [...(run?.runnerOptions?.termSurvey?.terms || [])];
   const recorded = new Set(surveyed.map((term) => normalizeSource(term.source)));
   for (const term of markedSurveyTerms(run?.runnerOptions?.workingGlossary)) {
     if (!recorded.has(normalizeSource(term.source))) surveyed.push(term);
   }
-  if (!surveyed.length) return stats;
   stats.surveyed = surveyed.length;
   const updatedPairs = applied.map(({ segment, pair }) => ({
     id: String(segment.id || ""),
@@ -3078,7 +3077,13 @@ async function applyTermSurveyToReview({ run, projectId, filename, applied, scop
     humanFinal: String(pair.target || "")
   }));
   const pairs = [...new Map([...(run.segments || []).filter((segment) => segment.accepted === true).map((segment) => ({ id: String(segment.id), source: segment.source, humanFinal: segment.translation, machineTranslation: segment.result?.humanReview?.previousTranslation || "" })), ...updatedPairs].map((pair) => [pair.id, pair])).values()];
-  const aligned = alignSurveyToHumanFinal({ terms: surveyed, pairs });
+  // 正式库已登记的术语不会进入翻译期普查（库里已有就跳过），人工终稿改了译法时
+  // 必须在这里单独核对；只按本次回填的段落取证，不会拿历史终稿反复生成冲突。
+  const assets = (await getProjectAssets(run.locale, projectId).catch(() => ({ assets: {} }))).assets || {};
+  const conflicts = findRegisteredTermConflicts({ terms: assets.terms || [], pairs: updatedPairs, skipSources: surveyed.map((term) => term.source) });
+  stats.registeredConflicts = conflicts.length;
+  if (!surveyed.length && !conflicts.length) return stats;
+  const aligned = surveyed.length ? alignSurveyToHumanFinal({ terms: surveyed, pairs }) : { confirmed: [], unresolved: [], noEvidence: [] };
   stats.confirmed = aligned.confirmed.length;
   stats.skipped = aligned.noEvidence.length;
   let resolved = [];
@@ -3095,20 +3100,81 @@ async function applyTermSurveyToReview({ run, projectId, filename, applied, scop
     }
     stats.resolved = resolved.length;
   }
-  const inputs = [...aligned.confirmed, ...resolved];
+  // 已登记术语的终稿差异：模型只负责在终稿里定位实际写法（逐字校验），定位不到就转待审核。
+  let conflictResolved = [];
+  if (conflicts.length) {
+    const items = conflicts.map((conflict) => {
+      const sample = conflict.segments[0] || {};
+      return {
+        source: conflict.source,
+        suggestedTarget: conflict.libraryTarget,
+        segmentId: sample.id || "",
+        segmentSource: sample.source || "",
+        machineTranslation: sample.machineTranslation || "",
+        humanFinal: sample.humanFinal || "",
+        examples: conflict.segments.map((segment) => ({ segmentSource: segment.source, humanFinal: segment.humanFinal }))
+      };
+    });
+    try {
+      for (let index = 0; index < items.length; index += 20) {
+        const outcome = await resolveSurveyTargetsWithModel({ locale: run.locale, scope, items: items.slice(index, index + 20) });
+        conflictResolved.push(...(outcome?.matches || []));
+      }
+    } catch (error) {
+      stats.warning = stats.warning || `术语对齐模型不可用，已登记术语的终稿差异全部转待审核：${error.message}`;
+    }
+    stats.registeredConflictResolved = conflictResolved.length;
+  }
+  const conflictBySource = new Map(conflictResolved.map((item) => [normalizeSource(item.source), item]));
+  const conflictInputs = [], conflictPending = [];
+  for (const conflict of conflicts) {
+    const match = conflictBySource.get(normalizeSource(conflict.source));
+    const sample = conflict.segments[0] || {};
+    const libraryTargets = [...new Set([...(conflict.libraryTargets || []), conflict.libraryTarget].filter(Boolean))];
+    const libraryLabel = libraryTargets.map((target) => `「${target}」`).join("");
+    const located = String(match?.target || "").trim();
+    // 模型返回库中登记译法说明它没在终稿里找到新写法，按"未定位"处理，不当作已一致。
+    const registeredAs = libraryTargets.some((target) => normalizeSource(target) === normalizeSource(located));
+    const humanTarget = located && !registeredAs ? located : "";
+    if (conflict.preserveOriginal && !humanTarget) {
+      conflictPending.push(pendingCandidateFromRegisteredConflict({ ...conflict, segmentSource: sample.source, humanFinal: sample.humanFinal, reason: `正式术语库要求原文照抄「${conflict.source}」，人工终稿未照抄，请核对` }, {
+        locale: run.locale, contentType: run.contentType || "general", domain: run.domain || "general",
+        project: projectId, batchId: run.batchId, filename
+      }));
+      continue;
+    }
+    if (humanTarget) {
+      conflictInputs.push({
+        source: conflict.source, target: humanTarget, confidence: match.confidence,
+        reason: `正式术语库登记为${libraryLabel}，人工终稿改用「${humanTarget}」`,
+        verbatim: false, humanFinalVerified: true,
+        segmentId: sample.id || "", segmentSource: sample.source || "", humanFinal: sample.humanFinal || ""
+      });
+      continue;
+    }
+    conflictPending.push(pendingCandidateFromRegisteredConflict({ ...conflict, segmentSource: sample.source, humanFinal: sample.humanFinal, reason: `正式术语库登记为${libraryLabel}，人工终稿未采用且未能定位终稿实际写法，请核对` }, {
+      locale: run.locale, contentType: run.contentType || "general", domain: run.domain || "general",
+      project: projectId, batchId: run.batchId, filename
+    }));
+  }
+  stats.registeredConflictPending = conflictPending.filter(Boolean).length;
+  const inputs = [...aligned.confirmed, ...resolved, ...conflictInputs];
   // 模型没能给出结论的（含模型不可用）一律进待审核，绝不静默丢弃。
   const resolvedKeys = new Set(resolved.map((item) => String(item.source || "").trim()));
-  const presetPending = aligned.unresolved
-    .filter((item) => !resolvedKeys.has(String(item.source || "").trim()))
-    .map((item) => pendingCandidateFromUnresolved(item, {
-      locale: run.locale,
-      contentType: run.contentType || "general",
-      domain: run.domain || "general",
-      project: projectId,
-      batchId: run.batchId,
-      filename
-    }))
-    .filter(Boolean);
+  const presetPending = [
+    ...aligned.unresolved
+      .filter((item) => !resolvedKeys.has(String(item.source || "").trim()))
+      .map((item) => pendingCandidateFromUnresolved(item, {
+        locale: run.locale,
+        contentType: run.contentType || "general",
+        domain: run.domain || "general",
+        project: projectId,
+        batchId: run.batchId,
+        filename
+      }))
+      .filter(Boolean),
+    ...conflictPending.filter(Boolean)
+  ];
   const written = inputs.length || presetPending.length
     ? await persistTermCandidateInputs({
       locale: run.locale,
@@ -3124,6 +3190,29 @@ async function applyTermSurveyToReview({ run, projectId, filename, applied, scop
     : { autoWritten: 0, pendingReview: 0, unmatched: 0, libraryName: "", warning: "", batchId: "", items: [] };
   // 逐条结果写回批次记录：界面要能回答"哪一条自动入库、哪一条待审、哪一条被忽略"，
   // 只存汇总数字的话回填结束后就再也查不到了。
+  const writtenBySource = new Map((written.items || []).map((item) => [normalizeSource(item.source), item]));
+  const conflictsReview = conflicts.map((conflict) => {
+    const match = conflictBySource.get(normalizeSource(conflict.source));
+    const libraryTargets = [...new Set([...(conflict.libraryTargets || []), conflict.libraryTarget].filter(Boolean))];
+    const libraryLabel = libraryTargets.map((target) => `「${target}」`).join("");
+    const located = String(match?.target || "").trim();
+    const registeredAs = libraryTargets.some((target) => normalizeSource(target) === normalizeSource(located));
+    const humanTarget = located && !registeredAs ? located : "";
+    const item = writtenBySource.get(normalizeSource(conflict.source));
+    return {
+      source: conflict.source,
+      libraryTarget: conflict.libraryTarget,
+      libraryTargets,
+      humanTarget,
+      preserveOriginal: conflict.preserveOriginal,
+      count: conflict.count,
+      segments: conflict.segments,
+      action: item?.action || (humanTarget ? "skipped" : "pending_review"),
+      reason: item?.reason || (humanTarget
+        ? `正式术语库登记为${libraryLabel}，人工终稿改用「${humanTarget}」，但未能生成候选`
+        : `正式术语库登记为${libraryLabel}，人工终稿未采用该译法`)
+    };
+  });
   const review = {
     at: new Date().toISOString(),
     stats: {
@@ -3133,6 +3222,9 @@ async function applyTermSurveyToReview({ run, projectId, filename, applied, scop
       autoWritten: written.autoWritten || 0,
       pendingReview: written.pendingReview || 0,
       skipped: stats.skipped,
+      registeredConflicts: stats.registeredConflicts,
+      registeredConflictResolved: stats.registeredConflictResolved,
+      registeredConflictPending: stats.registeredConflictPending,
       libraryName: written.libraryName || "",
       warning: written.warning || stats.warning || ""
     },
@@ -3144,7 +3236,8 @@ async function applyTermSurveyToReview({ run, projectId, filename, applied, scop
         reason: "人工终稿里没有出现这个源词"
       })),
       ...(written.items || [])
-    ]
+    ],
+    conflicts: conflictsReview
   };
   try {
     const latest = await getBatchRun(run.batchId) || run;
@@ -3158,7 +3251,8 @@ async function applyTermSurveyToReview({ run, projectId, filename, applied, scop
   } catch (error) {
     console.error(`[Kami] 术语普查逐条结果写回失败（${run.batchId}）：${error.message}`);
   }
-  return { ...stats, ...written, review };
+  // written 的 warning 为空时不能把对齐模型的失败警告盖掉，否则回填报告里看不到。
+  return { ...stats, ...written, warning: written.warning || stats.warning, review };
 }
 
 /**
@@ -3234,7 +3328,7 @@ async function persistTermCandidateInputs({ locale, projectId, contentType = "ge
       source: String(pending?.source || "").trim(),
       target: String(pending?.target || "").trim(),
       action: "pending_review",
-      reason: "模型没能在人工终稿里定位到对应译法"
+      reason: String(pending?.reason || "").trim() || "模型没能在人工终稿里定位到对应译法"
     });
   }
 
