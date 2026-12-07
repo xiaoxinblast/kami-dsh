@@ -148,18 +148,35 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
   const sanitized = sanitizeStrategyPatch(proposed.strategyPatch);
   const normalized = normalizeProposalPatch(sanitized.patch, { first: !previous });
   const proposalWarnings = [...sanitized.warnings, ...normalized.warnings];
-  if (!Object.keys(normalized.patch).length || (!previous && !strategyPatchHasEffect(normalized.patch, champion))) {
-    const error = new Error("模型返回的补丁没有产生运行时行为差异（只有示例、占位符或无效规则），已拒绝生成候选");
+  const warningSummary = proposalWarnings.length
+    ? `（已丢弃/修正：${proposalWarnings.slice(0, 3).map((item) => `${item.path} ${item.reason}`).join("；")}${proposalWarnings.length > 3 ? " …" : ""}）`
+    : "";
+  const rejectProposal = (message) => {
+    const error = new Error(`${message}${warningSummary}`);
     error.statusCode = 409;
-    throw error;
+    return error;
+  };
+  if (!Object.keys(sanitized.patch).length) {
+    // 模型输出整体结构不合法（例如 strategyPatch 是字符串、规则不是数组）：
+    // 与"补丁没有行为差异"分开报，才看得出该修提示词、解析还是规则质量。
+    throw rejectProposal("模型返回的策略补丁未通过白名单校验（结构或类型不合法），已拒绝生成候选");
+  }
+  if (!Object.keys(normalized.patch).length) {
+    throw rejectProposal("模型返回的策略补丁净化后为空（规则可能全是示例、占位符或重复），已拒绝生成候选");
+  }
+  if (!previous && !strategyPatchHasEffect(normalized.patch, champion)) {
+    throw rejectProposal("模型返回的补丁与当前策略一致，没有产生运行时行为差异，已拒绝生成候选");
   }
   if (previous) {
     const rules = normalized.patch.prompting?.additionalRules;
     const existing = champion.strategy?.prompting?.additionalRules || champion.strategy?.additionalRules || [];
-    if (proposalWarnings.length || Object.keys(normalized.patch).length !== 1 || Object.keys(normalized.patch.prompting || {}).length !== 1
-      || !isSingleRuleChange(existing, rules) || new Set(rules).size !== rules.length) {
-      throw new Error("策略修订须基于生效版本，只增删或修改一条规则，并保留其他规则的顺序");
-    }
+    const problems = [];
+    if (Object.keys(normalized.patch).length !== 1) problems.push(`修订只能包含 prompting 区块（实际：${Object.keys(normalized.patch).join("、")}）`);
+    else if (Object.keys(normalized.patch.prompting || {}).length !== 1) problems.push(`修订只能返回 prompting.additionalRules（实际：${Object.keys(normalized.patch.prompting || {}).join("、") || "空"}）`);
+    else if (!isSingleRuleChange(existing, rules)) problems.push(`规则列表必须相对生效版本只增删或修改一条（${existing.length} 条 → ${Array.isArray(rules) ? rules.length : 0} 条）`);
+    else if (new Set(rules).size !== rules.length) problems.push("规则列表存在重复条目");
+    if (proposalWarnings.length) problems.push("补丁含被丢弃或修正的字段，修订稿必须只改一条规则");
+    if (problems.length) throw rejectProposal(`修订补丁不合规，已拒绝生成候选：${problems.join("；")}`);
   }
   const engineChampion = {
     id: champion.id,

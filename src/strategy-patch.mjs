@@ -91,12 +91,22 @@ function sanitizeAdditionalInstruction(value, warnings) {
 function sanitizeAdditionalRules(value, warnings) {
   const path = "prompting.additionalRules";
   if (value === undefined || value === null) return { rules: undefined };
-  if (!Array.isArray(value)) {
+  // 模型偶尔把数组再序列化一次，或把每条规则写成对象。先还原成文本数组再走白名单，
+  // 否则整个补丁会被当成"结构不合法"丢弃，无法判断是模型输出问题还是规则质量问题。
+  let items = value;
+  if (typeof items === "string" && items.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(items);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch { /* 解析失败：保持原值，按非数组丢弃并记录 warning */ }
+  }
+  if (Array.isArray(items)) items = items.map((item) => (isPlainObject(item) ? (item.rule ?? item.text ?? item.content) : item));
+  if (!Array.isArray(items)) {
     warn(warnings, path, "additionalRules 必须是数组，已丢弃");
     return { rules: undefined };
   }
   const rules = [];
-  for (const item of value.slice(0, STRATEGY_PATCH_LIMITS.additionalRulesMax + 20)) {
+  for (const item of items.slice(0, STRATEGY_PATCH_LIMITS.additionalRulesMax + 20)) {
     if (rules.length >= STRATEGY_PATCH_LIMITS.additionalRulesMax) break;
     if (typeof item !== "string" && typeof item !== "number") {
       warn(warnings, path, "规则条目不是文本，已丢弃");
@@ -110,7 +120,7 @@ function sanitizeAdditionalRules(value, warnings) {
     }
     rules.push(rule);
   }
-  if (value.length > STRATEGY_PATCH_LIMITS.additionalRulesMax) {
+  if (items.length > STRATEGY_PATCH_LIMITS.additionalRulesMax) {
     warn(warnings, path, `规则数量超过 ${STRATEGY_PATCH_LIMITS.additionalRulesMax} 条，已截断`);
   }
   return { rules };

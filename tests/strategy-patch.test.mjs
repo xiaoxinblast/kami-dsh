@@ -118,3 +118,16 @@ test("不修改输入对象", () => {
   assert.equal(input.prompting.additionalRules.length, 2, "输入数组不应被截断或删除条目");
   assert.equal(input.context.includePreviousSegments, 3);
 });
+
+test("模型把规则数组序列化成字符串或写成对象时，仍解析为文本规则", () => {
+  const stringified = sanitizeStrategyPatch({ prompting: { additionalRules: '["保持术语一致","保留原文换行"]' } });
+  assert.deepEqual(stringified.patch.prompting.additionalRules, ["保持术语一致", "保留原文换行"]);
+  assert.deepEqual(stringified.warnings, [], "格式纠正不应产生会阻断修订的警告");
+
+  const objects = sanitizeStrategyPatch({ prompting: { additionalRules: [{ rule: "专名按术语库" }, { text: "数字不得漏译" }] } });
+  assert.deepEqual(objects.patch.prompting.additionalRules, ["专名按术语库", "数字不得漏译"]);
+
+  const broken = sanitizeStrategyPatch({ prompting: { additionalRules: "[not json" } });
+  assert.equal(broken.patch.prompting?.additionalRules, undefined);
+  assert.ok(broken.warnings.some((item) => item.reason.includes("必须是数组")));
+});
