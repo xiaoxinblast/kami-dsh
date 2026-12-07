@@ -52,7 +52,12 @@ function sampleArray(value) {
 }
 
 function flattenVariantSamples(job, variant) {
-  return job.requestedCaseIds.flatMap((caseId) => sampleArray(job.caseSamples?.[caseId]?.[variant]));
+  return job.requestedCaseIds.flatMap((caseId) => {
+    const contentType = String(job.caseTrajectories?.[caseId]?.contentType || "general");
+    return sampleArray(job.caseSamples?.[caseId]?.[variant]).map((sample) => (
+      contentType && sample?.contentType ? sample : { ...sample, contentType }
+    ));
+  });
 }
 
 function conclusionClass(status) {

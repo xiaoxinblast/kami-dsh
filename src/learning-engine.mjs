@@ -654,7 +654,9 @@ function sameCaseSet(championSamples, challengerSamples) {
 }
 
 function bucketOf(sample) {
-  return String(sample?.scope?.contentType || sample?.contentType || "general");
+  // 评测 scope 可能是项目级/general，不能拿它覆盖每条样本的真实语体。
+  // 样本携带 contentType 时以它为准，否则才回落到 scope 标签。
+  return String(sample?.contentType || sample?.scope?.contentType || "general");
 }
 
 function countValues(items, keyOf) {

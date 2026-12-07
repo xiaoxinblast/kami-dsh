@@ -539,3 +539,18 @@ test("非劣性未通过但配对区间含持平：判证据不足而不是拒�
   assert.equal(worsened.status, "reject");
   assert.ok(worsened.reasons.some((reason) => reason.includes("未满足")));
 });
+
+test("评测 scope 为 general 时，语体一致性按每条样本的真实语体判断", () => {
+  const generalScope = { ...scope, contentType: "general" };
+  const samples = Array.from({ length: 20 }, (_, index) => sample(index, { scope: generalScope, contentType: "dialogue" }));
+  const result = evaluateSkillPromotion({
+    scope: generalScope,
+    champion: { id: "champion", scope: generalScope, samples },
+    challenger: { id: "challenger", scope: generalScope, samples: samples.map((item) => ({ ...item, humanEditDistance: 0.08 })) },
+    minSamples: 20,
+    trainingBuckets: { dialogue: 34, narrative: 6 }
+  });
+  const consistency = result.gates.find((item) => item.id === "scope_consistency");
+  assert.equal(consistency.passed, true, "样本真实语体与训练主桶一致时不应再报语体不一致");
+  assert.match(consistency.detail, /dialogue/);
+});

@@ -130,6 +130,22 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
     throw error;
   }
   const trainingBuckets = { ...(previous?.metadata?.trainingBuckets || {}), ...trainingBucketCounts(usable) };
+  // 候选 scope 是项目级/通用语体时，按训练主桶回填候选语体：否则评测会按 general
+  // 取样本，和训练主桶（如 dialogue）对不上，白白报「语体不一致」。语体只是标签，
+  // 学习身份仍按 locale × project。
+  const scopeBucket = String(scope.contentType || "general").trim().toLowerCase();
+  const specificTrainingBuckets = Object.entries(trainingBuckets)
+    .filter(([bucket]) => !["general", "auto", "all", "any", "*"].includes(String(bucket).trim().toLowerCase()))
+    .sort((left, right) => right[1] - left[1]);
+  const trainingTotal = Object.values(trainingBuckets).reduce((sum, count) => sum + Number(count || 0), 0);
+  const mainTrainingBucket = specificTrainingBuckets[0];
+  const inferredContentType = ["general", "auto", "all", "any", "*"].includes(scopeBucket)
+    && mainTrainingBucket && trainingTotal && mainTrainingBucket[1] / trainingTotal >= 0.6
+    ? mainTrainingBucket[0]
+    : scope.contentType;
+  const candidateScope = inferredContentType && inferredContentType !== scope.contentType
+    ? { ...scope, contentType: inferredContentType }
+    : scope;
   const trainingEvidenceIds = previous ? previous.evidenceIds || [] : collectTrainingEvidenceIds(usable);
   const trainingSources = previous
     ? [...new Set([...(previous.metadata?.trainingSources || []), ...training.map((item) => item.source).filter(Boolean)])]
@@ -204,7 +220,7 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
     description: proposed.reason,
     changeReason: proposed.reason,
     strategy: normalized.patch,
-    metadata: { generatedBy: getProviderConfig().model, trainingSources, trainingBuckets, trainingContentType: String(scope.contentType || ""), ...(evaluationRevision ? { evaluationRevision } : {}), ...(proposalWarnings.length ? { sanitization: { warnings: proposalWarnings, sanitizedAt: new Date().toISOString() } } : {}) }
+    metadata: { generatedBy: getProviderConfig().model, trainingSources, trainingBuckets, trainingContentType: String(candidateScope.contentType || ""), ...(evaluationRevision ? { evaluationRevision } : {}), ...(proposalWarnings.length ? { sanitization: { warnings: proposalWarnings, sanitizedAt: new Date().toISOString() } } : {}) }
   });
   if (previous) {
     if (isDeepStrictEqual(merged.strategy, previous.strategy)) throw new Error("修订稿与失败候选的策略相同，已跳过重复评测");
@@ -216,7 +232,7 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
     if (currentChampion?.status !== "champion" || currentCandidate?.id !== previous.id) throw new Error("生效版本或候选已更换，请查看当前学习进度");
   }
   return saveTranslationSkill({
-    ...scope,
+    ...candidateScope,
     name: merged.name,
     description: merged.description,
     changeReason: merged.changeReason,
