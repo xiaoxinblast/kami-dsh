@@ -4969,7 +4969,12 @@ async function loadBatchWorkflow(run, knownTasks = new Map()) {
     || batchQaStarts.has(run.batchId) || batchTranslationStarts.has(run.batchId) || consistencyCheckTasks.has(run.batchId) || termSurveyTasks.has(run.batchId) };
 }
 
+const finalizedBatches = new Set();
+
 async function finalizeBatchWorkflow(batchId) {
+  // 正常完成、重试补齐、手动重试都可能走到这里，用批次级去重避免质量报告与术语普查重复跑。
+  if (finalizedBatches.has(batchId)) return;
+  finalizedBatches.add(batchId);
   // 保留先统一译文、再做普查的顺序，避免两份批次快照相互覆盖；失败仍继续下一步。
   if (getSettings().quality?.autoConsistencyCheck !== false) {
     await startConsistencyCheck(batchId).catch((error) => console.error(`[Kami] 批次 ${batchId} 质量报告失败`, error));
@@ -5127,7 +5132,14 @@ function startBatchWorker(batchId, backgroundTaskId = "", segmentIds = null) {
       return controller.followupPromise;
     }
   }))).then((run) => {
-    if (run && !controller.pauseRequested && !controller.cancelRequested) notifyBatchAttention(run, runtimeOptions().notifyAttention);
+    if (run && !controller.pauseRequested && !controller.cancelRequested) {
+      notifyBatchAttention(run, runtimeOptions().notifyAttention);
+      // 失败段重试补齐后，runner 不会再走「整批完成」的回调；这里补一次交付前闭环
+      // （一致性 + 术语普查），否则重试完成的批次永远没有质量报告与术语普查。
+      const complete = (run.segments || []).every((segment) => segment.selected === false
+        || (segment.status === "done" && String(segment.translation || "").trim()));
+      if (complete) void finalizeBatchWorkflow(run.batchId).catch((error) => console.error(`[Kami] 批次 ${run.batchId} 收尾失败`, error));
+    }
     return run;
   }).catch(async (error) => {
     const run = await getBatchRun(batchId).catch(() => null);
