@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /**
@@ -10,19 +10,27 @@ import { dirname, join } from "node:path";
  */
 export function createReferenceCatalog({ dataDirectory, describe, readText, layoutHint }) {
   const fileOf = (projectId) => join(dataDirectory, "runtime", "reference-catalog", `${projectId}.json`);
+  // 缓存带文件的 mtime/size：Agent 或外部工具直接改写目录文件后，下一次读取就能生效，
+  // 不必等重启进程（之前按 projectId 永久缓存，写文件后接口仍返回空）。
   const cache = new Map();
 
   async function load(projectId) {
     const key = String(projectId || "");
-    if (cache.has(key)) return cache.get(key);
+    const file = fileOf(key);
+    let info = null;
+    try { info = await stat(file); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    const cached = cache.get(key);
+    if (cached && info && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.record;
     let record = { version: 1, projectId: key, items: {} };
-    try {
-      const saved = JSON.parse(await readFile(fileOf(key), "utf8"));
-      if (saved?.version === 1 && saved.projectId === key && saved.items) record = saved;
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+    if (info) {
+      try {
+        const saved = JSON.parse(await readFile(file, "utf8"));
+        if (saved?.version === 1 && saved.projectId === key && saved.items) record = saved;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
     }
-    cache.set(key, record);
+    cache.set(key, { record, mtimeMs: info?.mtimeMs || 0, size: info?.size || 0 });
     return record;
   }
 
@@ -36,7 +44,8 @@ export function createReferenceCatalog({ dataDirectory, describe, readText, layo
     } finally {
       await rm(temporary, { force: true }).catch(() => {});
     }
-    cache.set(record.projectId, record);
+    const info = await stat(file).catch(() => null);
+    cache.set(record.projectId, { record, mtimeMs: info?.mtimeMs || 0, size: info?.size || 0 });
   }
 
   /** 已缓存的目录条目：path → {summary, layout, hash}。 */
