@@ -31,7 +31,7 @@ export async function createWorkbench({ dataDirectory, modelAdapter, notifyAtten
   }
   catch (error) { store.close(); throw error; }
   let closed = false;
-  const files = createWorkspaceFiles({ dataDirectory, invoke, review: (args, context) => withRuntimeCall(context, () => application.importBatchReview(args)) });
+  const files = createWorkspaceFiles({ dataDirectory, invoke, review: (args, context) => withRuntimeCall(context, () => application.importBatchReview(args)), reviewTm: (args, context) => withRuntimeCall(context, () => application.importReviewTm(args)) });
   // Kami 任务模型：有独立选择时用它，否则跟随当前 DSH 会话模型。
   async function modelState(context) {
     if (!modelAdapter?.describe) throw new Error("DSH 模型服务不可用");
@@ -148,6 +148,7 @@ export async function createWorkbench({ dataDirectory, modelAdapter, notifyAtten
       if (operation.action === "workspace") return files.workspace({ ...operation, action: operation.actionType || "status" }, context);
       if (operation.action === "file") return this.importFile(operation, context);
       if (operation.action === "review-final") return files.linkReview(operation, context);
+      if (operation.action === "review-tm-import") return files.importReviewTm(operation, context);
       if (operation.action === "export") {
         const value = await invoke({ path: "/api/batch/export", method: "POST", body: operation }, context);
         const run = operation.batchId ? await withRuntimeCall({ workspaceSnapshot: null }, () => application.getBatchRunForWorkspace(operation.batchId)) : null;

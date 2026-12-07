@@ -55,6 +55,7 @@ import { deleteBatchOriginal, readBatchOriginal, saveBatchOriginal } from "./src
 import { extractXliffPairs } from "./src/xliff-document.mjs";
 import { runTaskPool } from "./src/task-pool.mjs";
 import { externalReviewTrajectoryPatch, linkExternalReviewTrajectories, matchReviewPairsToSegments } from "./src/external-review.mjs";
+import { planReviewTmImport, summarizeReviewTmPlan } from "./src/review-tm-import.mjs";
 import { DEFAULT_TRANSLATION_STRATEGY, createDefaultTranslationSkill, effectiveStrategyValue, evaluateSkillPromotion, normalizedEditDistance, isCompletedHumanFinal, selectSkillHoldoutReport, summarizeTrajectoryAttribution, validateCandidatePromotionState } from "./src/learning-engine.mjs";
 import { benchmarkTranslationSkill, benchmarkLineBreakMarkers, createBenchmarkSnapshot } from "./src/skill-benchmark.mjs";
 import { createEvaluationJobRunner } from "./src/evaluation-jobs.mjs";
@@ -10277,4 +10278,77 @@ if (!runtimeOptions().embedded) server.listen(PORT, HOST, () => {
   }
 });
 
-export { apiHandler, disposeEmbeddedWorkbench, startLearningServices, getBatchRun as getBatchRunForWorkspace, importBatchReview, refreshGoldSet, syncQualityAssets };
+/**
+ * 把一批审校终稿文件（已由工作区读文件层解析成 pairs）导入主 TM，并把能唯一
+ * 对上项目学习轨迹的条目写成"人工采纳"。预演与正式导入共用同一套规划，
+ * 不写库时只返回报告；文件合并/拆分、文件名不同不影响匹配。
+ */
+async function importReviewTm({ projectId, locale = "zh-CN", files = [], libraryId = "", dryRun = true } = {}) {
+  const id = String(projectId || "").trim();
+  if (!id) throw Object.assign(new Error("导入审校终稿需要项目 ID"), { statusCode: 400 });
+  const scope = learningScope({ locale, contentType: "general", domain: "general", project: id });
+  const index = await listLearningSampleIndex(scope);
+  const trajectories = await learningDetailsById(scope, index.map((row) => row.id));
+  const plan = planReviewTmImport({ files, trajectories });
+  const libraries = await getResourceLibraries(id, { kind: "translation_memory" });
+  const master = (libraryId ? libraries.find((item) => item.id === libraryId) : null)
+    || libraries.find((item) => item.role === "master" && item.enabled !== false)
+    || null;
+  if (!master) throw Object.assign(new Error("项目缺少已启用的主 TM 库，无法导入审校终稿"), { statusCode: 400 });
+  if (master.role === "working") throw Object.assign(new Error("工作 TM 不能保存人工终稿，请选择主 TM"), { statusCode: 400 });
+  const summary = summarizeReviewTmPlan(plan);
+  if (dryRun !== false) return { ...summary, dryRun: true, library: { id: master.id, name: master.name, role: master.role } };
+
+  // 只写能唯一对上学习轨迹的条目：歧义/未匹配不写库，只进报告，避免把
+  // 无法确认归属的译文塞进主 TM 或学习语料。
+  const entries = plan.matched.map((item) => ({
+    source: item.source,
+    target: item.target,
+    qualityStatus: "human_approved",
+    assetTier: "formal",
+    provenance: "review-tm-import",
+    project: id,
+    projectId: id,
+    libraryId: master.id,
+    domain: item.trajectory.domain || "general",
+    contentType: item.trajectory.contentType || "general",
+    entryId: item.entryId,
+    entryKey: item.entryKey,
+    sourceFile: item.filename,
+    batchId: item.trajectory.batchId || "",
+    sourceRow: item.trajectory.assetRefs?.sourceRow ?? null
+  }));
+  let written = 0;
+  const failures = [];
+  if (entries.length) {
+    try {
+      const saved = await saveMemories(locale, entries);
+      saved.forEach((item, position) => {
+        if (item?.id && !item.error) written += 1;
+        else failures.push({ source: entries[position].source, reason: `写入主 TM 失败：${item?.error || "未返回写入结果"}` });
+      });
+    } catch (error) {
+      failures.push({ source: "", reason: `写入主 TM 失败：${error.message}` });
+    }
+  }
+  let linked = 0;
+  let updated = 0;
+  let unchanged = 0;
+  for (const item of plan.matched) {
+    if (item.unchanged) { unchanged += 1; continue; }
+    try {
+      await updateLearningTrajectory(item.trajectory.id, externalReviewTrajectoryPatch({
+        trajectory: item.trajectory, target: item.target, sourceFile: item.filename,
+        sourceRow: item.trajectory.assetRefs?.sourceRow ?? null, matchMethod: item.method
+      }));
+      if (item.trajectory.humanDecision?.accepted === true) updated += 1;
+      else linked += 1;
+    } catch (error) {
+      failures.push({ source: item.source, reason: `更新学习轨迹失败：${error.message}` });
+    }
+  }
+  logInfo("审校终稿导入主 TM", { projectId: id, files: summary.files, entries: summary.entries, matched: summary.matched, written, linked, updated, unchanged, ambiguous: summary.ambiguous, unmatched: summary.unmatched, library: master.name });
+  return { ...summary, dryRun: false, library: { id: master.id, name: master.name, role: master.role }, written, linked, updated, unchanged, failures: failures.slice(0, 50) };
+}
+
+export { apiHandler, disposeEmbeddedWorkbench, startLearningServices, getBatchRun as getBatchRunForWorkspace, importBatchReview, importReviewTm, refreshGoldSet, syncQualityAssets };

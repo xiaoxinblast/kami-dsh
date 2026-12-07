@@ -180,7 +180,7 @@ function protectedExportPath(state, path, extra = []) {
   return "";
 }
 
-export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
+export function createWorkspaceFiles({ dataDirectory, invoke, review, reviewTm }) {
   const writes = new Map();
   const compiler = createResourceLibraryCompiler(dataDirectory);
   const catalogs = new WeakMap();
@@ -625,5 +625,30 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
     });
     return { ...report, file: { ...file, libraryId: library.id } };
   }
-  return { workspace, bound, snapshot, importFile, saveExport, linkReview };
+  /**
+   * 把工作区里已审校的双语终稿批量导入项目主 TM，并按 memoQ 条目身份
+   * （x-mmq-context）自动接回学习轨迹。dryRun 默认开启，先看匹配报告再确认。
+   */
+  async function importReviewTm(args, context) {
+    if (!context.human) throw new Error("请在工作台导入人工审校终稿");
+    const state = await bound(context, args.projectId);
+    const paths = [...new Set((Array.isArray(args.paths) ? args.paths : []).map(relativePath))];
+    if (!paths.length) throw new Error("请选择要导入的审校终稿文件");
+    if (!paths.every((path) => /.(mqxliff|xliff)$/iu.test(path))) throw new Error("审校终稿只支持 MQXLIFF / XLIFF 双语文件");
+    if (typeof reviewTm !== "function") throw new Error("当前工作台未启用审校终稿导入");
+    const requested = String(args.libraryId || "").trim();
+    const library = requested
+      ? fileLibrary(state.libraries, "tm", requested)
+      : state.libraries.find((item) => item.kind === "translation_memory" && item.role === "master" && item.enabled !== false);
+    if (!library) throw new Error("项目缺少已启用的主 TM 库，无法导入审校终稿");
+    if (library.enabled === false || library.role === "working") throw new Error("请选择已启用的主 TM 或参考 TM 保存人工终稿");
+    const files = [];
+    for (const path of paths) {
+      const source = await readSource(state.workspace, path, context);
+      const pairs = extractXliffPairs(source.bytes, source.filename || basename(path));
+      files.push({ path, filename: source.filename || basename(path), hash: source.hash, pairs });
+    }
+    return reviewTm({ projectId: state.config.projectId, locale: "zh-CN", libraryId: library.id, files, dryRun: args.dryRun !== false }, context);
+  }
+  return { workspace, bound, snapshot, importFile, saveExport, linkReview, importReviewTm };
 }

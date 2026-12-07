@@ -472,6 +472,8 @@ export function extractXliffPairs(buffer, filename, { includeEmptyTargets = fals
     .map((unit) => ({
       entryId: unit.id,
       entryKey: unit.memoQContext || "",
+      // memoQ 的 mq:status：只有已审校确认的条目才能当人工终稿导入主 TM。
+      status: attributeValue(attributes(parsed.xml, unit.node), parsed.memoQPrefix ? `${parsed.memoQPrefix}:status` : "status"),
       source: unit.sourceText,
       target: unit.targetText,
       ...(includeLineBreakMarkers ? { unitIndex: unit.index, lineBreakMarkers: lineBreakMarkers(unit) } : {}),
