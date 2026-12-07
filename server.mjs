@@ -7009,6 +7009,25 @@ async function apiHandler(req, res, url) {
     }
     const deleted = await deleteTranslationSkill(id);
     await failEvaluationJobs(evaluationJobs, (job) => String(job.challengerId) === String(id), "候选技能已被删除，评测终止");
+    // 生效版本的自动学习状态若还指向已删除的候选，会一直显示"查看候选进度"却点不到；
+    // 这里清掉引用，回到等待状态，下一次可以重新生成。
+    const [champion] = await listTranslationSkills({ locale: skill.locale, project: skill.project, status: "champion", limit: 1 });
+    if (champion) {
+      const current = await getTranslationSkill(champion.id);
+      const metadata = { ...(current.metadata || {}) };
+      let changed = false;
+      if (metadata.learningAutomation?.candidateId === id) {
+        const next = { ...metadata.learningAutomation, status: "waiting", message: "候选已删除，等待重新生成", canContinue: false, updatedAt: new Date().toISOString() };
+        for (const key of ["candidateId", "jobId", "revisionAttemptJobId", "revisionRound", "continueMode", "evaluationFingerprint"]) delete next[key];
+        metadata.learningAutomation = next;
+        changed = true;
+      }
+      if (metadata.autoPropose?.candidateId === id) {
+        metadata.autoPropose = { ...metadata.autoPropose, candidateId: "" };
+        changed = true;
+      }
+      if (changed) await updateTranslationSkill(champion.id, { metadata });
+    }
     logInfo("删除翻译技能版本", { id, version: skill.version, status: skill.status });
     return json(res, 200, { deleted, id });
   }
