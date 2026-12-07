@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { workspaceRoot, referenceSource, readSource } from "./workspace-files.mjs";
+import { extractOfficeText } from "../src/office-text.mjs";
 import { runtimeOptions } from "../src/runtime-context.mjs";
 import { sessionModelRoute } from "./model-adapter.mjs";
 import { batchReferenceEvidence } from "./reference-evidence.mjs";
@@ -75,11 +76,17 @@ export function createWorkspaceReferenceTools(ctx, agent, { workspace, reference
     },
     async readLayoutText(file) {
       if (!originals.some(item => item.path === file.path)) throw new Error("未关联的换行规则来源");
-      if (!/\.(?:txt|md)$/iu.test(file.path) || file.size > 96 * 1024) return null;
       const context = { cwd: ctx.workingDirectory.get(agent.session), fs: ctx.fs, signal };
       if (await workspaceRoot(context) !== workspace) throw new Error("原文件所属工作区已切换");
-      const { bytes } = await readSource(workspace, file.path, context, 96 * 1024);
-      try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return null; }
+      if (/\.(?:txt|md|csv)$/iu.test(file.path) && file.size <= 96 * 1024) {
+        const { bytes } = await readSource(workspace, file.path, context, 96 * 1024);
+        try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return null; }
+      }
+      // 换行与字数规格常写在 Office 资料里（例如字数确认表）。读不到正文就回退到人工查证，
+      // 不能让整段因为资料是 xlsx/docx 就一律判为未查证。
+      if (!/\.(?:docx|xlsx|pptx)$/iu.test(file.path) || file.size > 16 * 1024 * 1024) return null;
+      const { bytes } = await readSource(workspace, file.path, context, 16 * 1024 * 1024);
+      return extractOfficeText(file.path, bytes, file.size);
     },
     async readStyleGuide(path) {
       if (!styleGuides.some(file => file.path === path)) throw new Error("未关联的风格指南");

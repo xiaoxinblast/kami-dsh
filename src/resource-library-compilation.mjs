@@ -14,8 +14,12 @@ function withOrigins(entry, origins) {
 export function mergeLibraryEntries(entries, purpose, scope = "") {
   const merged = new Map();
   for (const entry of entries) {
+    // 条目身份 = 库 + 原文 + 译文 + 上下文。上下文只取 memoQ 的条目 ID 那一段：
+    // context 其余段落和 <note>（如「前作一致テキストあり: …」）都是注释；
+    // entryKey/entryId 也只是来源文件里的序号，都不能让同一句各留一条。
+    const identity = purpose === "tm" ? String(entry.context || "").split(" | ")[0] : entry.context || "";
     const key = JSON.stringify([scope || entry.linkedLibraryId || entry.libraryId || "", entry.source, entry.target, entry.domain || "", entry.contentType || "", entry.enforcement || "", entry.preserveOriginal || false,
-      entry.context || "", ...(purpose === "tm" ? [entry.entryKey || "", entry.entryId || ""] : [])]);
+      identity]);
     let value = merged.get(key);
     if (!value) { value = { entry, origins: new Map() }; merged.set(key, value); }
     for (const origin of entry.origins || []) value.origins.set(JSON.stringify(origin), origin);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { chineseQaLocale, normalizeQaQuantities } from "./chinese-numbers.mjs";
+import { layoutSpecRule, layoutSpecDecision } from "./layout-spec.mjs";
 
 const inlineTag = /<tag\s+[^<>]*?\/>/gu;
 const hardBreak = /\r\n|[\r\n]|<br\s*\/?>/iu;
@@ -12,7 +13,12 @@ export function hasSourceBreak(source, markers = []) {
 
 // Only take the fast path for a complete, unambiguous list of literal rules.
 // Headings, examples, tables, exceptions and other counting units require their context.
-function flatRules(file, contentType) {
+function flatRules(file, contentType, textId = "") {
+  // 规格表优先：能按条目 ID 定位到上限时直接用；被识别为规格表却没有本条目时
+  // 一律不设上限，不再退回关键词解析（否则整张表的「文字数」会命中关键词）。
+  const decision = layoutSpecDecision(file.text, file.path, textId, contentType);
+  if (decision?.rule) return [decision.rule];
+  if (decision?.table) return [];
   const lines = file.text.trim().split(/\r?\n/u).filter(line => line.trim());
   if (!layoutCue.test(file.text)) return [];
   const rules = [];
@@ -40,7 +46,7 @@ export async function resolveLineLayout({ pack, scopeId = "", markers = [], guid
   const n = pack.neighborContext || {};
   const entryNote = String(n.note || "").split("相邻原文（只用于消歧）：")[0].trim();
   const note = layoutCue.test(entryNote) ? entryNote : "";
-  const context = { locale: pack.targetLocale, type: pack.contentType, tags: [...(pack.contentTags || [])].sort(), document: n.document || "", sheet: n.sheet || "",
+  const context = { locale: pack.targetLocale, type: pack.contentType, textId: String(pack.entryKey || n.entryId || ""), tags: [...(pack.contentTags || [])].sort(), document: n.document || "", sheet: n.sheet || "",
     section: pack.documentBrief?.section?.note || "", note, column: n.sourceColumn || "", selectors: (n.metadata || []).filter(r => r.role !== "constraint" && /类型|类别|文本种类|窗口|版式|控件|用途|text.?type|category|layout/iu.test(r.label)).map(({ label, value }) => ({ label, value })), constraints: (n.metadata || []).filter(row => row.role === "constraint").map(({ label, value }) => ({ label, value })) };
   const sources = [...guides.map(g => ({ purpose: "style-guide", ...g })), ...context.constraints.map(({ label, value }) => ({ purpose: "constraint", path: "条目约束 · " + label, text: /每行|每一行|行数/u.test(label) ? label + " " + value : value }))];
   if (note) sources.push({ path: "条目注释", text: note, purpose: "constraint" });
@@ -50,7 +56,7 @@ export async function resolveLineLayout({ pack, scopeId = "", markers = [], guid
   const lookup = async () => {
     const all = [...sources];
     for (const file of files) all.push({ ...file, text: await readText(file) });
-    const simple = all.map(file => typeof file.text === "string" ? flatRules(file, context.type) : null);
+    const simple = all.map(file => typeof file.text === "string" ? flatRules(file, context.type, context.textId) : null);
     const complex = all.filter((_, i) => simple[i] === null);
     const rules = simple.filter(Boolean).flat();
     if (complex.length) rules.push(...await inspect(complex, context));
