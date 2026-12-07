@@ -793,6 +793,12 @@ export function evaluateSkillPromotion({
   };
   const insufficientReasons = [];
   const gates = [];
+  // 非劣性检验失败不等于"显著变差"：区间横跨持平时应判证据不足（inconclusive），
+  // 只有区间整体落在回退一侧才判 reject，避免把噪声当成回退去自动改版。
+  const rejectionReasons = [];
+  const inconclusiveReasons = [];
+  const significantlyWorse = (interval, higherIsBetter) => Boolean(interval)
+    && (higherIsBetter ? interval.high < 0 : interval.low > 0);
   const metricCoverage = (key) => Math.min(championMetrics.coverage?.[key] ?? 0, challengerMetrics.coverage?.[key] ?? 0);
 
   const minimumCases = Math.max(1, Math.trunc(Number(limits.minimumCases) || Math.min(minimumSamples, 10)));
@@ -825,6 +831,7 @@ export function evaluateSkillPromotion({
   );
   gates.push(gate("mandatory_terms", "强制术语不得回退", "hard", termPassed,
     termApplicable ? `${percent(championMetrics.mandatoryTermAccuracy)} → ${percent(challengerMetrics.mandatoryTermAccuracy)}；容差 ${(limits.mandatoryTermMargin * 100).toFixed(1)} 个百分点` : "本评测集无强制术语，按不适用处理"));
+  if (!termPassed) rejectionReasons.push({ label: "强制术语不得回退" });
 
   const hardIncrease = (challengerMetrics.hardErrorCount ?? 0) - (championMetrics.hardErrorCount ?? 0);
   const hardSignificant = statistics.hardErrors.discordant >= 2
@@ -833,29 +840,35 @@ export function evaluateSkillPromotion({
   const hardPassed = hardIncrease <= Number(limits.hardErrorTolerance) && !hardSignificant;
   gates.push(gate("hard_errors", "硬错误不得显著增加", "hard", hardPassed,
     `${championMetrics.hardErrorCount} → ${challengerMetrics.hardErrorCount}（容差 +${limits.hardErrorTolerance}；McNemar p=${fixed(statistics.hardErrors.pValue, 4)}）`));
+  if (!hardPassed) (hardSignificant ? rejectionReasons : inconclusiveReasons).push({ label: "硬错误不得显著增加" });
 
   const qaGuard = nonInferiority(statistics.qaScore, { margin: Number(limits.qaScoreMargin), higherIsBetter: true });
   gates.push(gate("qa_score", "QA 分不劣于生效版本", "quality", qaGuard.passed, qaGuard.detail));
+  if (!qaGuard.passed) (significantlyWorse(statistics.qaScore, true) ? rejectionReasons : inconclusiveReasons).push({ label: "QA 分不劣于生效版本" });
 
   const editGuard = nonInferiority(statistics.editDistance, { margin: Number(limits.editDistanceMargin), higherIsBetter: false });
   gates.push(gate("human_edit", "人工编辑距离回退在允许范围内", "quality", editGuard.passed, editGuard.detail));
+  if (!editGuard.passed) (significantlyWorse(statistics.editDistance, false) ? rejectionReasons : inconclusiveReasons).push({ label: "人工编辑距离回退在允许范围内" });
 
   const acceptanceCoverage = metricCoverage("humanAcceptance");
   const acceptanceGuard = acceptanceCoverage < requiredCoverage
     ? { passed: true, detail: `人工接受率覆盖率 ${percent(acceptanceCoverage)} 低于 ${percent(requiredCoverage)}，本项跳过` }
     : nonInferiority(statistics.humanAcceptance, { margin: Number(limits.acceptanceMargin), higherIsBetter: true });
   gates.push(gate("human_acceptance", "人工接受率不劣于生效版本", "quality", acceptanceGuard.passed, acceptanceGuard.detail));
+  if (!acceptanceGuard.passed) (significantlyWorse(statistics.humanAcceptance, true) ? rejectionReasons : inconclusiveReasons).push({ label: "人工接受率不劣于生效版本" });
 
   if (requireCost) {
     const costRegression = ratioRegression(championMetrics.cost.average, challengerMetrics.cost.average);
     const costPassed = costRegression !== null ? costRegression <= Number(limits.maximumCostRegression) : true;
     gates.push(gate("cost", "成本回退在允许范围内", "efficiency", costPassed,
       costRegression === null ? "成本数据缺失，本项跳过" : `变化 ${costRegression === Infinity ? "无限" : percent(costRegression)}，上限 ${percent(limits.maximumCostRegression)}`));
+    if (!costPassed) rejectionReasons.push({ label: "成本回退在允许范围内" });
   }
   const latencyRegression = ratioRegression(championMetrics.latencyMs.average, challengerMetrics.latencyMs.average);
   const latencyPassed = latencyRegression !== null ? latencyRegression <= Number(limits.maximumLatencyRegression) : true;
   gates.push(gate("latency", "延迟回退在允许范围内", "efficiency", latencyPassed,
     latencyRegression === null ? "延迟数据缺失，本项跳过" : `变化 ${percent(latencyRegression)}，上限 ${percent(limits.maximumLatencyRegression)}`));
+  if (!latencyPassed) rejectionReasons.push({ label: "延迟回退在允许范围内" });
 
   const materialGains = {
     // 编辑距离胜率显著为正：不看均值被少数极端样本拉动。
@@ -880,20 +893,25 @@ export function evaluateSkillPromotion({
       ? `配对证据达到最小改进幅度（${achieved.join("、")}）`
       : `配对区间仍包含持平，尚无晋升价值${restricted ? `（本次只认可 ${allowedGainKeys.join("、")}）` : ""}`));
 
-  const requiredGatesPassed = gates.every((item) => item.passed || item.type === "promotion");
   let status = "insufficient";
   if (!gates.find((item) => item.id === "sample_coverage").passed) status = "insufficient";
   else if (!gates.find((item) => item.id === "scope_consistency").passed) status = "inconsistent";
-  else if (!requiredGatesPassed) status = "reject";
+  else if (rejectionReasons.length) status = "reject";
+  else if (inconclusiveReasons.length) status = "inconclusive";
   else if (gates.find((item) => item.id === "material_gain").passed) status = "promote";
-  const verdict = status === "reject" ? "reject" : status === "inconsistent" ? "inconsistent" : status === "promote" ? "promote" : "inconclusive";
+  else status = "inconclusive";
+  const verdict = status === "inconsistent" ? "inconsistent" : status === "promote" ? "promote" : status === "reject" ? "reject" : "inconclusive";
   const reasons = status === "promote"
     ? achieved
     : status === "reject"
-      ? gates.filter((item) => !item.passed && item.type !== "data" && item.type !== "promotion").map((item) => item.label)
+      ? rejectionReasons.map((item) => `未满足「${item.label}」`)
       : status === "inconsistent"
         ? ["评测样本与训练语体不一致"]
-        : insufficientReasons.length ? insufficientReasons.slice(0, 3) : ["没有显著收益，也无法排除噪声"];
+        : status === "inconclusive"
+          ? (inconclusiveReasons.length
+            ? inconclusiveReasons.map((item) => `无法排除回退「${item.label}」`)
+            : ["没有显著收益，也无法排除噪声"])
+          : insufficientReasons.length ? insufficientReasons.slice(0, 3) : ["没有显著收益，也无法排除噪声"];
   const result = {
     schemaVersion: LEARNING_ENGINE_SCHEMA_VERSION,
     scope: cloneJson(normalizedScope),

@@ -510,3 +510,32 @@ test("技能里没有该项或值非法时回落设置面板", () => {
 test("0 是合法取值，不会被当成缺失", () => {
   assert.equal(effectiveStrategyValue(0, 2, 3), 0, "最大修订轮数设为 0 表示不自动修订，必须保留");
 });
+
+test("非劣性未通过但配对区间含持平：判证据不足而不是拒绝", () => {
+  const championSamples = Array.from({ length: 20 }, (_, index) => sample(index, { humanEditDistance: 0.3 }));
+  const challengerSamples = championSamples.map((item, index) => ({ ...item, humanEditDistance: index % 2 === 0 ? 0.338 : 0.278 }));
+  const result = evaluateSkillPromotion({
+    scope,
+    champion: { id: "champion", scope, samples: championSamples },
+    challenger: { id: "challenger", scope, samples: challengerSamples },
+    minSamples: 20
+  });
+  const editGate = result.gates.find((item) => item.id === "human_edit");
+  assert.equal(editGate.passed, false, "区间上界超过允许回退幅度时不能证明不劣");
+  assert.ok(result.stats.editDistance.low < 0 && result.stats.editDistance.high > 0.01, "区间应横跨持平且上界超过 margin");
+  assert.equal(result.status, "inconclusive", "没有显著回退证据时不得判 reject");
+  assert.equal(result.verdict, "inconclusive");
+  assert.equal(result.promotable, false);
+  assert.ok(result.reasons.some((reason) => reason.includes("无法排除回退")));
+
+  // 对照：同一组样本上真正的显著回退仍然判 reject。
+  const regressed = championSamples.map((item) => ({ ...item, humanEditDistance: 0.36 }));
+  const worsened = evaluateSkillPromotion({
+    scope,
+    champion: { id: "champion", scope, samples: championSamples },
+    challenger: { id: "challenger", scope, samples: regressed },
+    minSamples: 20
+  });
+  assert.equal(worsened.status, "reject");
+  assert.ok(worsened.reasons.some((reason) => reason.includes("未满足")));
+});
