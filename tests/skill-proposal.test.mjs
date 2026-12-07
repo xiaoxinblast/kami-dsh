@@ -120,9 +120,9 @@ test("垃圾补丁经白名单净化后入库并记录净化明细", async () =>
   assert.equal(challenger.strategy.retrieval.qaCases.limit, 20);
   assert.equal(challenger.strategy.retrieval.qaCases.enabled, true);
   assert.deepEqual(challenger.strategy.retrieval.styleProfile, { enabled: false, limit: 3 });
-  // 规则：注入丢弃、截断到 12 条
+  // 规则：注入/占位符丢弃；首次候选最多 2 条（运行时只消费真实规则）
   const rules = challenger.strategy.prompting.additionalRules;
-  assert.equal(rules.length, 12);
+  assert.equal(rules.length, 2);
   assert.ok(!rules.some((rule) => /忽略|密钥/.test(rule)), "注入规则应被丢弃");
   assert.equal(challenger.strategy.prompting.additionalInstruction.length, 600);
   // QA 夹紧

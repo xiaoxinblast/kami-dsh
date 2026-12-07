@@ -13,12 +13,17 @@ export const QUALITY_GATE_SCHEMA_VERSION = 1;
 export const GATE_DECISIONS = Object.freeze(["pass", "block", "insufficient"]);
 
 export const DEFAULT_GATE_THRESHOLDS = Object.freeze({
-  regressionPassRate: 1,
-  minimumRegressionCases: 1,
+  // 100% 只适用于纯确定性断言（术语/事实/占位符/复现被拒译文）；含生成文本的回归
+  // 通过率按 95% 设默认，允许少量与候选策略无关的历史案例暂时未修复。
+  regressionPassRate: 0.95,
+  // 单条历史案例不足以支撑发版结论，默认要求至少 20 条；0 表示不设下限。
+  minimumRegressionCases: 20,
   minimumGoldSamples: 5,
   goldTermAccuracy: 0.98,
   goldFactAccuracy: 1,
   goldSimilarity: 0.6,
+  // 回归案例除硬 veto 外，还要求译文接近人工接受终稿，而不是"只要不复现旧稿"。
+  regressionMinimumSimilarity: 0.6,
   allowMissingGold: true
 });
 
@@ -149,6 +154,9 @@ export function evaluateGoldSample(sample, result = {}) {
     exactMatch: reference.exactMatch,
     requiredTerms,
     factChecks,
+    // 没有术语/事实/禁用词/占位符判据的自动 Gold 只是"相似度参考"，不能冒充
+    // 有硬断言的 Gold 样本形成门禁结论。
+    meaningful: Boolean(requiredTerms.length || factChecks.length || (sample.forbiddenTranslations || []).length || (sample.protectedTokens || []).length),
     issues: failures,
     passed: failures.length === 0
   };
@@ -159,7 +167,7 @@ export function evaluateGoldSample(sample, result = {}) {
  * exact wording a human already rejected must not come back, and whatever the
  * fix established — terms and fact anchors — must still hold.
  */
-export function evaluateRegressionCase(regressionCase, result = {}) {
+export function evaluateRegressionCase(regressionCase, result = {}, thresholds = DEFAULT_GATE_THRESHOLDS) {
   if (!isPlainObject(regressionCase)) throw new TypeError("回归案例必须是对象");
   const translation = text(result?.translation ?? result);
   const requiredTerms = checkRequiredTerms(translation, regressionCase.requiredTerms);
@@ -177,6 +185,13 @@ export function evaluateRegressionCase(regressionCase, result = {}) {
     failures.push({ category: fact.type || "fact", severity: "critical", message: `事实锚点丢失：${fact.expected}` });
   }
   const expected = bestReferenceSimilarity(translation, [regressionCase.expectedTranslation]);
+  // 只有"不得复现旧稿"不够：译文可能在避开旧稿的同时偏离人工终稿。有明确
+  // expectedTranslation 时，用相似度做质量判据；没有终稿的自动案例只保留硬 veto。
+  const expectedTranslation = text(regressionCase.expectedTranslation);
+  const minimumSimilarity = Math.max(0, Math.min(1, Number(thresholds?.regressionMinimumSimilarity) || DEFAULT_GATE_THRESHOLDS.regressionMinimumSimilarity));
+  if (expectedTranslation.trim() && expected.best !== null && !expected.exactMatch && expected.best < minimumSimilarity) {
+    failures.push({ category: "similarity", severity: "major", message: `译文与人工接受终稿相似度 ${(expected.best * 100).toFixed(1)}%，低于门槛 ${(minimumSimilarity * 100).toFixed(0)}%` });
+  }
   return {
     id: text(regressionCase.id),
     regressionSuiteId: text(regressionCase.regressionSuiteId),
@@ -232,6 +247,8 @@ export function evaluateGoldRun({ samples = [], results = [] } = {}) {
     passed: evaluated.filter((item) => item.passed).length,
     failed: evaluated.filter((item) => !item.passed).length,
     exactMatches: evaluated.filter((item) => item.exactMatch).length,
+    meaningful: evaluated.filter((item) => item.meaningful).length,
+    emptyJudgement: evaluated.filter((item) => !item.meaningful).length,
     termAccuracy: round(ratio(termHits, termTotal)),
     factAccuracy: round(factTotal ? (factTotal - factErrors) / factTotal : null),
     averageSimilarity: round(similarities.length ? similarities.reduce((sum, value) => sum + value, 0) / similarities.length : null),
@@ -241,11 +258,11 @@ export function evaluateGoldRun({ samples = [], results = [] } = {}) {
 }
 
 /** Aggregate a regression suite run; any unexecuted case counts as not passed. */
-export function evaluateRegressionRun({ cases = [], results = [] } = {}) {
+export function evaluateRegressionRun({ cases = [], results = [], thresholds = DEFAULT_GATE_THRESHOLDS } = {}) {
   const paired = pairResults(Array.isArray(cases) ? cases : [], results);
   const evaluated = paired
     .filter((entry) => entry.result)
-    .map((entry) => evaluateRegressionCase(entry.item, entry.result));
+    .map((entry) => evaluateRegressionCase(entry.item, entry.result, thresholds));
   const missing = paired.filter((entry) => !entry.result).map((entry) => text(entry.item.id));
   const failures = evaluated.filter((item) => !item.passed);
   return {
@@ -276,33 +293,34 @@ export function decideReleaseGate({ regression = null, gold = null, thresholds =
   const limits = { ...DEFAULT_GATE_THRESHOLDS, ...(isPlainObject(thresholds) ? thresholds : {}) };
   const blocking = [];
   const warnings = [];
+  const add = (level, item) => blocking.push({ level, ...item });
 
   if (!regression || !regression.total) {
     const message = "当前作用域没有已批准的回归集，无法证明历史失败不会复发";
-    if (limits.minimumRegressionCases > 0) blocking.push({ code: "regression_missing", message });
+    if (Number(limits.minimumRegressionCases) > 0) add("block", { code: "regression_missing", message });
     else warnings.push({ code: "regression_missing", message });
   } else {
     const missing = regression.missing?.length || 0;
     const executed = Math.max(0, regression.total - missing);
     if (!executed) {
-      // 一条都没跑成时，"通过率 0%"只是除法的产物，写出来会让人以为历史失败全复发了。
-      blocking.push({
+      // 一条都没跑成时，"通过率 0%"只是除法的产物；这是执行中断，不是候选质量结论。
+      add("insufficient", {
         code: "regression_not_executed",
         message: `回归案例 ${regression.total} 条一条都没执行（本次执行多半被中断），无法判断历史失败是否复发`
       });
     } else {
       if (missing) {
-        blocking.push({ code: "regression_incomplete", message: `有 ${missing} 个回归案例未执行（共 ${regression.total} 条，已执行 ${executed} 条）` });
+        add("insufficient", { code: "regression_incomplete", message: `有 ${missing} 个回归案例未执行（共 ${regression.total} 条，已执行 ${executed} 条）` });
       }
-      if (regression.total < limits.minimumRegressionCases) {
-        blocking.push({ code: "regression_too_small", message: `回归案例数 ${regression.total} 少于要求的 ${limits.minimumRegressionCases}` });
+      if (regression.total < Number(limits.minimumRegressionCases)) {
+        add("block", { code: "regression_too_small", message: `回归案例数 ${regression.total} 少于要求的 ${limits.minimumRegressionCases}` });
       }
       // 只有样本全跑完才给通过率结论：样本缺一半时的"通过率"没有意义。
       const passRate = regression.passRate ?? 0;
-      if (!missing && passRate < limits.regressionPassRate) {
-        blocking.push({
+      if (!missing && passRate < Number(limits.regressionPassRate)) {
+        add("block", {
           code: "regression_failed",
-          message: `回归通过率 ${(passRate * 100).toFixed(1)}% 低于门槛 ${(limits.regressionPassRate * 100).toFixed(1)}%，${regression.failed} 个历史失败复发`
+          message: `回归通过率 ${(passRate * 100).toFixed(1)}% 低于门槛 ${(Number(limits.regressionPassRate) * 100).toFixed(1)}%，${regression.failed} 个历史失败复发`
         });
       }
     }
@@ -311,34 +329,42 @@ export function decideReleaseGate({ regression = null, gold = null, thresholds =
   if (!gold || !gold.total) {
     const message = "当前作用域没有启用的固定 Gold Set";
     if (limits.allowMissingGold) warnings.push({ code: "gold_missing", message });
-    else blocking.push({ code: "gold_missing", message });
+    else add("block", { code: "gold_missing", message });
   } else {
     const missing = gold.missing?.length || 0;
     const executed = Math.max(0, gold.total - missing);
     if (gold.missing?.length) {
-      blocking.push({
+      add("insufficient", {
         code: "gold_incomplete",
         message: executed
           ? `有 ${missing} 个 Gold 样本未执行（共 ${gold.total} 条，已执行 ${executed} 条）`
           : `Gold 样本 ${gold.total} 条一条都没执行（本次执行多半被中断）`
       });
     }
-    if (gold.evaluated < limits.minimumGoldSamples) {
+    if (Number(gold.evaluated) < Number(limits.minimumGoldSamples)) {
       warnings.push({ code: "gold_too_small", message: `Gold 样本数 ${gold.evaluated} 少于建议的 ${limits.minimumGoldSamples}，结论不稳定` });
     }
-    if (gold.termAccuracy !== null && gold.termAccuracy < limits.goldTermAccuracy) {
-      blocking.push({ code: "gold_terminology", message: `Gold 术语准确率 ${(gold.termAccuracy * 100).toFixed(1)}% 低于门槛 ${(limits.goldTermAccuracy * 100).toFixed(1)}%` });
+    // 自动生成的 Gold 往往没有术语/事实判据：它只能当相似度参考，单独存在不代表质量被证明。
+    if (executed > 0 && Number(gold.emptyJudgement || 0) === Number(gold.evaluated || 0)) {
+      warnings.push({ code: "gold_empty_judgement", message: `Gold 样本 ${gold.emptyJudgement} 条都没有术语/事实/占位符判据，只能作相似度参考，不能单独证明质量` });
+    } else if (Number(gold.emptyJudgement || 0) > 0 && (gold.termAccuracy !== null || gold.factAccuracy !== null)) {
+      warnings.push({ code: "gold_partial_judgement", message: `其中 ${gold.emptyJudgement} 条 Gold 没有硬判据，仅按其余样本统计术语/事实准确率` });
     }
-    if (gold.factAccuracy !== null && gold.factAccuracy < limits.goldFactAccuracy) {
-      blocking.push({ code: "gold_facts", message: `Gold 事实准确率 ${(gold.factAccuracy * 100).toFixed(1)}% 低于门槛 ${(limits.goldFactAccuracy * 100).toFixed(1)}%` });
+    if (gold.termAccuracy !== null && gold.termAccuracy < Number(limits.goldTermAccuracy)) {
+      add("block", { code: "gold_terminology", message: `Gold 术语准确率 ${(gold.termAccuracy * 100).toFixed(1)}% 低于门槛 ${(Number(limits.goldTermAccuracy) * 100).toFixed(1)}%` });
     }
-    if (gold.averageSimilarity !== null && gold.averageSimilarity < limits.goldSimilarity) {
-      warnings.push({ code: "gold_similarity", message: `Gold 平均相似度 ${(gold.averageSimilarity * 100).toFixed(1)}% 低于建议值 ${(limits.goldSimilarity * 100).toFixed(1)}%` });
+    if (gold.factAccuracy !== null && gold.factAccuracy < Number(limits.goldFactAccuracy)) {
+      add("block", { code: "gold_facts", message: `Gold 事实准确率 ${(gold.factAccuracy * 100).toFixed(1)}% 低于门槛 ${(Number(limits.goldFactAccuracy) * 100).toFixed(1)}%` });
+    }
+    if (gold.averageSimilarity !== null && gold.averageSimilarity < Number(limits.goldSimilarity)) {
+      warnings.push({ code: "gold_similarity", message: `Gold 平均相似度 ${(gold.averageSimilarity * 100).toFixed(1)}% 低于建议值 ${(Number(limits.goldSimilarity) * 100).toFixed(1)}%` });
     }
   }
 
+  const hardBlocks = blocking.filter((item) => item.level !== "insufficient");
+  const softBlocks = blocking.filter((item) => item.level === "insufficient");
   const hasEvidence = Boolean(regression?.total) || Boolean(gold?.total);
-  const decision = blocking.length ? "block" : hasEvidence ? "pass" : "insufficient";
+  const decision = hardBlocks.length ? "block" : softBlocks.length ? "insufficient" : hasEvidence ? "pass" : "insufficient";
   return {
     schemaVersion: QUALITY_GATE_SCHEMA_VERSION,
     decision,

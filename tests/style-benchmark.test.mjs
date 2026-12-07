@@ -41,7 +41,7 @@ function samples(count, overrides = {}) {
 }
 
 test("风格评测只承认与人工终稿的距离等中立指标作为晋升理由", () => {
-  assert.deepEqual([...STYLE_MATERIAL_GAIN_METRICS], ["humanEditDistance", "mandatoryTerms", "hardErrors"]);
+  assert.deepEqual([...STYLE_MATERIAL_GAIN_METRICS], ["editDistance"]);
   assert.equal(STYLE_MATERIAL_GAIN_METRICS.includes("qaScore"), false, "AIQA 会读风格规范，不能拿它当晋升理由");
   assert.equal(STYLE_MATERIAL_GAIN_METRICS.includes("humanAcceptance"), false, "合成接受率派生自 QA 分，同样不能作为理由");
 });
@@ -57,7 +57,7 @@ test("QA 分变好但编辑距离没变时，风格草稿不得晋升", () => {
   const materialGate = result.gates.find((item) => item.id === "material_gain");
   assert.equal(materialGate.passed, false);
   assert.equal(result.promotable, false);
-  assert.match(materialGate.detail, /只认可 humanEditDistance、mandatoryTerms、hardErrors/);
+  assert.match(materialGate.detail, /只认可 editDistance/);
   assert.equal(result.materialGains.qaScore, true, "QA 分确实变好了，只是不被算作晋升理由");
 });
 
@@ -70,7 +70,7 @@ test("编辑距离明显靠近人工终稿时允许晋升", () => {
     guardrails: { ...STYLE_PROMOTION_GUARDRAILS, requireCost: false }
   });
   assert.equal(result.promotable, true);
-  assert.match(result.gates.find((item) => item.id === "material_gain").detail, /humanEditDistance/);
+  assert.match(result.gates.find((item) => item.id === "material_gain").detail, /editDistance/);
 });
 
 test("编辑距离改善幅度不足风格阈值时不算收益", () => {

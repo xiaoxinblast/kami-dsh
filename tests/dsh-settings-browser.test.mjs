@@ -157,7 +157,7 @@ test("DSH pages share responsive themes; context retries, reports and settings p
     await page.setViewportSize({ width: 960, height: 1000 });
     const blockedReason = "已自动修订 2 版，最新候选仍未通过：硬错误增加。可手动继续修订。";
     const candidate = await saveTranslationSkill({ ...learningScope, parentId: champion.id, status: "challenger", version: 4, name: "候选 v4", strategy: {} });
-    await saveSkillEvaluation({ ...learningScope, championSkillId: champion.id, challengerSkillId: candidate.id, decision: "reject", sampleCount: 120, report: { conclusion: blockedReason, benchmark: { completedPairs: 60, completedDraws: 120, repetitions: 2 } } });
+    await saveSkillEvaluation({ ...learningScope, championSkillId: champion.id, challengerSkillId: candidate.id, decision: "reject", sampleCount: 120, report: { conclusion: blockedReason, verdict: "reject", stats: { cases: 60, repetitions: 2 }, benchmark: { completedPairs: 60, completedDraws: 120, repetitions: 2 } } });
     await updateTranslationSkill(champion.id, { metadata: { learningAutomation: { candidateId: candidate.id, jobId: "fixture-rejected", revisionRound: 2, canContinue: true, status: "blocked", message: blockedReason } } });
     await page.clock.fastForward(5001);
     await automatic.getByText(blockedReason, { exact: true }).waitFor();
@@ -240,6 +240,18 @@ test("DSH pages share responsive themes; context retries, reports and settings p
     failModelRead = false;
     await modelError.getByRole("button", { name: "重试", exact: true }).click();
     await page.getByText("another-provider / another-model", { exact: true }).waitFor();
+    const kamiSource = page.getByRole("combobox", { name: "Kami 任务模型来源", exact: true });
+    await kamiSource.selectOption("custom");
+    await page.getByRole("combobox", { name: "Kami 模型", exact: true }).selectOption("plain-model");
+    await page.getByRole("button", { name: "保存 Kami 模型", exact: true }).click();
+    await page.getByText("当前 Kami 任务模型：dsh-test / plain-model", { exact: true }).waitFor();
+    assert.deepEqual(JSON.parse(await readFile(join(directory, "data", "runtime", "model-route.json"), "utf8")), { provider: "dsh-test", model: "plain-model" });
+    assert.equal(context.modelRoute.provider, "another-provider", "saving the Kami task model must not touch the DSH session model");
+    assert.equal(await page.getByText("another-provider / another-model", { exact: true }).isVisible(), true);
+    await kamiSource.selectOption("follow");
+    await page.getByRole("button", { name: "保存 Kami 模型", exact: true }).click();
+    await page.getByText("当前 Kami 任务模型：跟随 DSH 会话模型", { exact: true }).waitFor();
+    await assert.rejects(readFile(join(directory, "data", "runtime", "model-route.json"), "utf8"), { code: "ENOENT" });
     await page.getByRole("tab", { name: "QA 规则", exact: true }).click();
     const whitespace = page.getByRole("switch", { name: "空白格式", exact: true });
     assert.equal(await whitespace.isChecked(), true);
@@ -406,7 +418,7 @@ test("DSH pages share responsive themes; context retries, reports and settings p
         for (const [name, slug] of [["生效版本", "champion"], ["候选", "candidate"], ["评测", "evaluation"], ["门禁", "gate"], ["启用", "activation"]]) {
           await page.locator(".learning-steps").getByRole("button").filter({ has: page.getByText(name, { exact: true }) }).click();
           if (slug === "activation") assert.equal(await page.getByRole("button", { name: "确认启用候选", exact: true }).isDisabled(), true);
-          if (slug === "evaluation") await page.getByText("60 个配对样本 · 每个样本 2 轮", { exact: true }).waitFor();
+          if (slug === "evaluation") await page.getByText("配对统计：60 组配对 · 每个样本 2 轮", { exact: true }).waitFor();
           await capture(`learning-${slug}`, width, theme);
         }
         await page.getByText("学习轨迹与修改记录", { exact: true }).click();

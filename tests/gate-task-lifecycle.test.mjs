@@ -20,7 +20,8 @@ test("门禁运行注册进本进程运行表，中断在样本边界生效", ()
 
 test("被删记录/被中断时留存「结论无效」的运行记录与已中断任务", () => {
   assert.match(server, /cancelled = "后台任务记录已被删除，本次门禁执行已中止";/u);
-  assert.match(server, /gate\.blocking = \[\{ code: "gate_interrupted", message: `\$\{cancelled\}：已执行 \$\{executed\} \/ \$\{queue\.length\} 个样本，结论无效` \}, \.\.\.gate\.blocking\];/u);
+  assert.match(server, /gate.decision = "insufficient";/u);
+  assert.match(server, /gate.blocking = \[\{ level: "insufficient", code: "gate_interrupted", message: `\$\{cancelled\}：已执行 \$\{executed\} \/ \$\{queue\.length\} 个样本，结论无效` \}, \.\.\.gate\.blocking\];/u);
   assert.match(server, /if \(result\.cancelled\) \{\n\s*await updateBackgroundTaskProgress\(task\.id, \{\n\s*status: "needs_attention",\n\s*progress: \{ \.\.\.\(task\.progress \|\| \{\}\), phase: "cancelled", message: result\.cancelled/u);
 });
 

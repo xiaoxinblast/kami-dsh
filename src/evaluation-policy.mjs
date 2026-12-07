@@ -4,8 +4,11 @@ import { createHash } from "node:crypto";
  * Reproducible evaluation policy shared by translation-skill and style-profile
  * benchmarks. Production translation keeps its creative temperatures; only the
  * promotion benchmark is controlled here.
+ *
+ * v5 起晋升判定改为配对统计（bootstrap CI + McNemar + 非劣性）；DSH 不提供固定 seed，
+ * 重复采样只用于估计方差，不再宣称确定性复现。
  */
-export const EVALUATION_POLICY_VERSION = "kami-evaluation-v4";
+export const EVALUATION_POLICY_VERSION = "kami-evaluation-v5";
 
 const EXPRESSIVE_CONTENT_TYPES = new Set(["dialogue", "marketing", "social"]);
 

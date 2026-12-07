@@ -72,7 +72,9 @@ test("UI controller uses Host paths, waits for a paused worker, preserves edits 
     assert.equal(model.view.run.runnerOptions.workspaceSnapshot.source.hash, originalHash);
     const exported = await model.request({ action: "export", batchId, projectId, mode: "writeback", outputPath: "outputs/终稿.txt" });
     assert.match(await readFile(exported.path, "utf8"), /人工终稿/);
-    await assert.rejects(model.request({ action: "export", batchId, projectId, mode: "writeback", outputPath: "outputs/终稿.txt" }), /EEXIST|已存在/);
+    const conflict = await model.request({ action: "export", batchId, projectId, mode: "writeback", outputPath: "outputs/终稿.txt" });
+    assert.equal(conflict.conflict.path, "outputs/终稿.txt");
+    assert.equal(await readFile(exported.path, "utf8"), await readFile(join(cwd, "outputs/终稿.txt"), "utf8"));
     assert.equal(await readFile(join(cwd, "原文.txt"), "utf8"), "設定を保存します。\n設定を開きます。");
     const assets = await model.invoke(model.path("/api/library-entries", { kind: "term" }));
     assert.equal(assets.total, 0, "workspace references must not become canonical assets");

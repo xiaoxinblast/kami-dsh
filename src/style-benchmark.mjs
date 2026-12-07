@@ -53,7 +53,9 @@ function sourceSkeleton(value) {
  * qaScore. They remain as gates (must not regress) but cannot be the reason to
  * promote. Distance to the human final is the signal that survives.
  */
-export const STYLE_MATERIAL_GAIN_METRICS = Object.freeze(["humanEditDistance", "mandatoryTerms", "hardErrors"]);
+// 风格规范只能靠「更接近人工终稿的编辑距离」证明价值；QA 分会读风格规范（自评），
+// 接受率又派生自 QA 分，都不能作为晋升理由。胜负率不计幅度，同样不单独放行。
+export const STYLE_MATERIAL_GAIN_METRICS = Object.freeze(["editDistance"]);
 
 export const STYLE_PROMOTION_GUARDRAILS = Object.freeze({
   materialGainMetrics: STYLE_MATERIAL_GAIN_METRICS,

@@ -124,7 +124,9 @@ export async function benchmarkTranslationSkill(skill, trajectory, {
   scope: pairedScope = null,
   evaluationProfile = null,
   repetition = 0,
-  seed = undefined
+  seed = undefined,
+  // 门禁只做确定性判定（术语/事实/占位符/复现旧稿），不需要每样本再跑一次 AIQA。
+  skipAiQa = false
 } = {}) {
   const scope = benchmarkScope(snapshot?.scope || pairedScope || skill);
   if (snapshot?.provider) {
@@ -233,7 +235,7 @@ export async function benchmarkTranslationSkill(skill, trajectory, {
   }
   // 评测里的裁判同样不能把机器译例当标准，否则两个变体都在向系统自己的历史输出收敛。
   const referenceAuthority = splitReferenceAuthority(translationReferences);
-  const aiIssues = await evaluateTranslationWithModel({
+  const aiIssues = skipAiQa ? [] : await evaluateTranslationWithModel({
     contextPack: qaContextPack, translation,
     references: referenceAuthority.approved, machineDrafts: referenceAuthority.machineDrafts,
     qaCases: qaGuidance, onUsage: usage.onUsage,

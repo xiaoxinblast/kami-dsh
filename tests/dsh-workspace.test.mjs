@@ -115,9 +115,25 @@ test("workspace files are explicit, contained, snapshotted, restartable and neve
       const exported = await workbench.perform({ action: "export", batchId, projectId, mode: "writeback" }, context);
       assert.match(relative((await workbench.workspace({}, context)).workspace, exported.path), /^outputs[\\/]/);
       assert.equal(await readFile(exported.path, "utf8"), "保存设置。");
-      await assert.rejects(workbench.perform({ action: "export", batchId, projectId, mode: "writeback" }, context), (error) => error.code === "EEXIST" && /已存在.*更换导出路径/.test(error.message));
-      await assert.rejects(workbench.perform({ action: "export", batchId, projectId, mode: "writeback", outputPath: "source/对白.txt" }, context), (error) => error.code === "EEXIST" && /已存在/.test(error.message));
+      const conflict = await workbench.perform({ action: "export", batchId, projectId, mode: "writeback" }, context);
+      assert.equal(conflict.conflict.path, exported.relativePath);
+      assert.equal(conflict.conflict.protected, false);
+      assert.equal(await readFile(exported.path, "utf8"), "保存设置。", "同名冲突不得改动已有文件");
+      const renamed = await workbench.perform({ action: "export", batchId, projectId, mode: "writeback", conflict: "rename" }, context);
+      assert.equal(renamed.renamed, true);
+      assert.match(renamed.relativePath, / \(1\)\.txt$/u);
+      assert.notEqual(renamed.relativePath, exported.relativePath);
+      assert.equal(await readFile(renamed.path, "utf8"), "保存设置。");
+      await assert.rejects(workbench.perform({ action: "export", batchId, projectId, mode: "writeback", conflict: "overwrite" }, { ...context, human: false }), /用户在工作台确认/);
+      const overwritten = await workbench.perform({ action: "export", batchId, projectId, mode: "writeback", conflict: "overwrite" }, context);
+      assert.equal(overwritten.overwritten, true);
+      assert.equal(await readFile(exported.path, "utf8"), "保存设置。");
+      for (const outputPath of ["source/对白.txt", "rules/指南.md", ".kami/project.json"]) {
+        const protectedConflict = await workbench.perform({ action: "export", batchId, projectId, mode: "writeback", outputPath, conflict: "overwrite" }, context);
+        assert.equal(protectedConflict.conflict.protected, true, outputPath);
+      }
       assert.equal(await readFile(join(first, "source/对白.txt"), "utf8"), "変更を保存します。");
+      assert.match(await readFile(join(first, "rules/指南.md"), "utf8"), /指南版本乙：新的风格要求。/);
     });
     await t.test("sessions switching directories are isolated even when bound to the same project", async () => {
       assert.equal((await workbench.workspace({}, other)).bound, false);

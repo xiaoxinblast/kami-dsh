@@ -1,6 +1,6 @@
 {
   "name": "kami-dsh",
-  "version": "0.9.58",
+  "version": "0.9.60",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,7 +18,9 @@
     "directus:snapshot": "docker compose --env-file directus/.env -f directus/docker-compose.yml exec -T directus node /directus/cli.js schema snapshot --yes /directus/schema/snapshot.yaml",
     "dsh:check": "node scripts/check-bundle.mjs",
     "migrate:local": "node scripts/migrate-local.mjs",
-    "test:compatibility": "node --test tests/compatibility-ci.test.mjs tests/compatibility-selection.test.mjs tests/dsh-runtime-compatibility.test.mjs"
+    "test:compatibility": "node --test tests/compatibility-ci.test.mjs tests/compatibility-selection.test.mjs tests/dsh-runtime-compatibility.test.mjs",
+    "learning:audit": "node scripts/learning-audit.mjs",
+    "learning:repair": "node scripts/repair-learning-state.mjs"
   },
   "engines": {
     "node": ">=24.2",
@@ -55,6 +57,8 @@
     "scripts/migrate-local.mjs",
     "docs/DSH.md",
     "scripts/check-bundle.mjs",
+    "scripts/learning-audit.mjs",
+    "scripts/repair-learning-state.mjs",
     "docs/compatibility-ci.md"
   ],
   "dsh": {

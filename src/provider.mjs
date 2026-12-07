@@ -1500,7 +1500,7 @@ export async function proposeTranslationSkillWithModel({ locale, contentType, do
   const messages = [
     {
       role: "system",
-      content: `你是本地化翻译流程改进员。你要根据同一目标语言、语体、领域和项目的真实执行轨迹，只提出一份保守、可评测的“候选翻译技能补丁”。不得更改目标语言或把其他语种规则混入；不得发明轨迹中不存在的问题；术语译法仍由术语库负责，不要把个别术语硬编码进技能。普通换行可按译文自然增减，不从换行数量差异推导错误或学习逐行照搬。重点分析反复出现的准确性、语体、上下文、检索和 QA 修订模式。输出严格 JSON：{"name":"候选技能名","reason":"为什么提出该补丁","strategyPatch":{"prompting":{"additionalInstruction":"整体执行指导","additionalRules":["可执行规则"]},"retrieval":{"translationMemory":{"limit":5},"qaCases":{"limit":3}},"qa":{"minimumScore":90,"maximumRevisionAttempts":2},"context":{"includePreviousSegments":2,"includeNextSegments":1}},"evidenceIds":["轨迹ID"]}`
+      content: `你是本地化翻译流程改进员。你要根据同一目标语言、语体、领域和项目的真实执行轨迹，只提出一份保守、可评测的“候选翻译技能补丁”。不得更改目标语言或把其他语种规则混入；不得发明轨迹中不存在的问题；术语译法仍由术语库负责，不要把个别术语硬编码进技能。普通换行可按译文自然增减，不从换行数量差异推导错误或学习逐行照搬。重点分析反复出现的准确性、语体、上下文、检索和 QA 修订模式。输出严格 JSON：只使用上面列出的字段；context、qa.enabled 等其他字段当前运行时不会生效，不要输出；示例里的括号文字必须替换成真实规则，照抄示例会被拒绝。 {"name":"候选技能名","reason":"为什么提出该补丁","strategyPatch":{"prompting":{"additionalInstruction":"整体执行指导（换成本项目可执行的内容）","additionalRules":["可执行规则（换成本项目可执行的内容）"]},"retrieval":{"translationMemory":{"limit":5},"qaCases":{"limit":3}},"qa":{"minimumScore":90}},"evidenceIds":["轨迹ID"]}`
     },
     ...(evaluationFeedback ? [{ role: "system", content: "上一版候选未通过配对评测。对照两版策略与 structureByRound 的逐轮统计，核对缺失或重复的固定标记、重复断行与项目排版违规；普通换行数量可随译文增减。extraPhysicalBreaksBesideMarker 表示换行标记旁多出实际换行，同一处断行被表达两次。分别判断结构保真和可见措辞回退，用已有训练材料提出定向修改，写明可验证的预期效果。统计只能定位失败表现，不能证明某条策略是根因。不要推测留出句或人工答案。以当前生效策略为基准，每版只增删或修改一条有训练证据支持的规则，保持其他规则和顺序。strategyPatch 只返回 prompting.additionalRules 修订后的完整列表。引用实际训练轨迹 ID。" }] : []),
     { role: "user", content: JSON.stringify({ locale, contentType, domain, project, champion, trajectories: compact, evaluationFeedback }) }
@@ -1563,7 +1563,7 @@ export async function proposeSkillPatchFromGateReview({ locale, contentType = "g
   const messages = [
     {
       role: "system",
-      content: `你是本地化翻译流程改进员。这次给你的不是普通轨迹，而是一次**发版门禁的失败复盘**：候选技能在这些固定样本上仍然犯错，被人工终稿否决。你要据此提出一份保守、可评测的“候选翻译技能补丁”。不得更改目标语言，不得把个别术语硬编码进技能（术语由术语库负责），不得发明复盘里没有依据的规则。优先把复盘里的 proposedRule 变成可执行、可判定的规则。输出严格 JSON：{"name":"候选技能名","reason":"为什么提出该补丁","strategyPatch":{"prompting":{"additionalInstruction":"整体执行指导","additionalRules":["可执行规则"]},"retrieval":{"translationMemory":{"limit":5},"qaCases":{"limit":3}},"qa":{"minimumScore":90,"maximumRevisionAttempts":2},"context":{"includePreviousSegments":2,"includeNextSegments":1}},"evidenceIds":["失败案例的 caseId"]}`
+      content: `你是本地化翻译流程改进员。这次给你的不是普通轨迹，而是一次**发版门禁的失败复盘**：候选技能在这些固定样本上仍然犯错，被人工终稿否决。你要据此提出一份保守、可评测的“候选翻译技能补丁”。不得更改目标语言，不得把个别术语硬编码进技能（术语由术语库负责），不得发明复盘里没有依据的规则。优先把复盘里的 proposedRule 变成可执行、可判定的规则。输出严格 JSON：只使用上面列出的字段；context、qa.enabled 等其他字段当前运行时不会生效，不要输出；示例里的括号文字必须替换成真实规则，照抄示例会被拒绝。 {"name":"候选技能名","reason":"为什么提出该补丁","strategyPatch":{"prompting":{"additionalInstruction":"整体执行指导（换成本项目可执行的内容）","additionalRules":["可执行规则（换成本项目可执行的内容）"]},"retrieval":{"translationMemory":{"limit":5},"qaCases":{"limit":3}},"qa":{"minimumScore":90}},"evidenceIds":["失败案例的 caseId"]}`
     },
     { role: "user", content: JSON.stringify({ locale, contentType, domain, project, champion, review: { summary: review?.summary || "", patterns }, failures: compact }) }
   ];

@@ -48,7 +48,7 @@ test("学习入口将同类换行规则冻结给两侧；人工合行可学习�
     assert.equal(job.status, "completed", job.error || JSON.stringify(job.progress));
     assert.equal(job.progress.completed, 20);
     assert.equal(job.progress.failed, 0);
-    assert.equal(job.reproducibility.policyVersion, "kami-evaluation-v4");
+    assert.equal(job.reproducibility.policyVersion, "kami-evaluation-v5");
     assert.deepEqual(job.result.report.referenceStructureReviewIds, []);
     for (const side of ["champion", "candidate"]) {
       const rounds = job.result.report.structure[side];

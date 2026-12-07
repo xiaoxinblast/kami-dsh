@@ -470,7 +470,7 @@ window.__ModuleLoader__.load({
       "译文已保存，可导出到 memoQ 审校。": "Translation saved. Export it for review in memoQ.",
       "检查本批次": "Check this batch", "查看上次报告": "View saved report", "上次保存的质量报告": "Last saved QA report", "当前任务快照": "Current task snapshot", "当前工作区最新资源": "Latest workspace resources", "报告没有评分": "No score available", "重试": "Retry",
       "只补失败分片时会保留其他分片的分析结果。": "Retrying failed chunks keeps the other analysis results.", "让 Agent 排查导出错误": "Ask Agent to diagnose export", "旧报告未记录失败位置，无法单独重试。": "This older report has no locations for an isolated retry.", "旧报告未记录可安全重试的术语修订。": "This older report lacks the details needed to retry term repairs.", "导出前需修复": "Repair before export", "让 Agent 修复": "Ask Agent to repair", "重新核对": "Check again", "仅重试失败分片": "Retry failed chunks only", "重新分析全部语境": "Reanalyze all context", "仅重试一致性失败项": "Retry failed consistency items only", "重新检查全部一致性": "Recheck all consistency", "仅重试术语失败项": "Retry failed survey items only", "重新普查全部术语": "Rerun full term survey",
-      "工作区导出": "Export to workspace", "导出路径": "Output path", "留空使用工作区默认输出目录；同名文件会报错。": "Leave blank for the workspace output directory. Existing files are never overwritten.", "导出成功": "Exported", "任务记录": "Task history", "后台任务": "Background task", "独立审校": "Standalone QA", "翻译批次": "Translation batch", "打开批次": "Open batch", "关联批次": "Related batch", "任务 ID": "Task ID", "暂无任务记录": "No task history",
+      "工作区导出": "Export to workspace", "导出路径": "Output path", "留空使用工作区默认输出目录；同名文件会提示覆盖或改名。": "Leave blank for the workspace output directory. Existing files prompt for overwrite or a new name.", "同名文件已存在": "File already exists", "可以覆盖该文件、自动改名另存，或修改上面的导出路径后重试。": "Overwrite it, save under a new name, or change the output path above and retry.", "这个文件是原件或工作区配置，不能覆盖。": "This file is an original or workspace configuration and cannot be overwritten.", "确认覆盖": "Confirm overwrite", "覆盖": "Overwrite", "自动改名另存": "Save under a new name", "取消": "Cancel", "导出成功": "Exported", "任务记录": "Task history", "后台任务": "Background task", "独立审校": "Standalone QA", "翻译批次": "Translation batch", "打开批次": "Open batch", "关联批次": "Related batch", "任务 ID": "Task ID", "暂无任务记录": "No task history",
       "下次任务使用的资源": "Resources for the next task", "这些路径引用工作区原件；新建批次时读取最新版。": "These paths reference workspace originals. New batches read the latest content.", "工作区相对路径": "Workspace-relative path", "预览最新版": "Preview latest file", "关联到下次任务": "Use for the next task", "解除关联": "Unlink", "已关联": "Linked", "尚未关联文件": "No files linked", "工作区最新版预览": "Latest workspace preview", "关闭预览": "Close preview", "预览条数": "Preview items", "总条数": "Total items", "字符": "characters", "文件大小": "File size", "用途": "Purpose",
       "项目旧指南与参考资料": "Legacy project guides and references", "查看旧版资源": "View legacy resources", "旧版项目指南": "Legacy project guide", "正式资产库": "Canonical assets", "工作区文件资源请在“资源”中关联，不会自动写入正式库。": "Link workspace files in Resources. They are not automatically imported into the canonical library.",
       "搜索资产": "Search assets", "暂无正式资产": "No canonical assets", "工作区输出目录": "Workspace output directory", "保存输出目录": "Save output directory", "输入相对目录，例如 outputs": "Enter a relative directory, e.g. outputs", "本地参数与备份": "Local settings and backup", "已保存输出目录": "Output directory saved",
@@ -479,7 +479,7 @@ window.__ModuleLoader__.load({
       "请明确选择已有 Kami 项目，或创建一个新项目。": "Select an existing Kami project or create a new one.", "未保存译文不会用于检查或导出。": "Save your drafts before QA or export.", "暂无待处理问题": "No pending issues", "资源已冻结": "Resources frozen", "返回任务": "Back to task",
       "发现新批次": "New batches found", "查看新批次": "View new batch", "复核译文": "Review translations", "重试未完成 QA": "Retry incomplete QA", "暂无已记录问题": "No recorded issues", "检查未完成，不表示通过": "Checks are incomplete. This is not a pass."
     });
-    Object.assign(words, {"当前项目": "Current project", "选择候选": "Select candidate", "评测结果已保存": "Evaluation result saved", "交给 Agent 审校": "Ask agent to review", "返回译段列表": "Back to segments", "页": "Page", "跳转页码": "Go to page", "搜索原文、译文或段号": "Search source, translation or number", "搜索译段": "Search segments", "译段筛选": "Segment filter", "上个问题": "Previous issue", "下个问题": "Next issue", "译段列表": "Segments", "未保存": "Unsaved", "当前任务分区": "Task sections", "任务概览": "Overview", "工作区资源": "Workspace resources", "关联原文件，Agent 按任务需要查阅；新批次使用最新版本。": "Link original files. The agent reads them as needed; new batches use their latest versions.", "关联工作区文件": "Link a workspace file", "关联文件": "Link file", "个文件": "files", "搜索文件名或路径": "Search file names or paths", "搜索资源文件": "Search resource files", "全部文件": "All files", "上一级": "Parent folder", "让 Agent 查看原文件": "Ask agent to read original", "文件版本": "File version", "项目资产库": "Project libraries", "术语按库管理；TM 按库、来源文件和条目逐层浏览。": "Browse terms by library and TM by library, source file and entry.", "术语库": "Term bases", "记忆库 TM": "Translation memory", "个库": "libraries", "条": "entries", "全部库（合并视图）": "All libraries (merged)", "打开": "Open", "启用": "Enable", "主 TM": "Master TM", "工作 TM": "Working TM", "参考 TM": "Reference TM", "优先级": "Priority", "新增库": "New library", "库名称": "Library name", "库用途": "Library role", "创建库": "Create library", "全部库": "All libraries", "未标注来源": "Unspecified source", "搜索来源文件": "Search source files", "查看条目": "View entries", "条人工终稿": "human final translations", "人工确认": "Human approved", "机器译文": "Machine translation", "已批准": "Approved", "草稿": "Draft", "此库暂无来源文件": "No source files in this library", "翻译进度": "Translation progress", "启用的术语库参与翻译检索。": "Enabled term bases participate in translation retrieval.", "主 TM 保存人工确认译文，工作 TM 保存机器译文，参考 TM 提供检索参考。": "Master TM stores human-approved translations, working TM stores machine translations, and reference TM supports retrieval.", "学习中心": "Learning center", "按当前项目积累人工终稿；候选通过评测和门禁后，由你启用。": "Learn from human final translations in this project. Activate a candidate after evaluation and gate checks.", "学习流程": "Learning workflow", "生效版本": "Active version", "候选": "Candidate", "门禁": "Gate", "暂无记录": "No record", "尚未评测": "Not evaluated", "可以启用": "Ready to activate", "等待检查": "Waiting for checks", "当前生效版本": "Active version", "策略内容": "Strategy", "使用当前版本的默认策略": "Uses the version's default strategy", "查看候选": "View candidates", "候选版本": "Candidate versions", "选择并评测": "Select for evaluation", "变更内容": "Changes", "暂无候选": "No candidates", "从人工确认的终稿生成候选，不会自动替换生效版本。": "Generate a candidate from human-approved final translations. It does not replace the active version automatically.", "受测候选": "Candidate under test", "先生成候选": "Generate a candidate first", "生效版本与候选评测": "Compare active version and candidate", "使用未参与候选学习的人工终稿做配对评测。": "Evaluate paired outputs on human final translations excluded from candidate training.", "开始评测": "Start evaluation", "个配对样本": "paired samples", "指标": "Metric", "QA 分数": "QA score", "硬错误": "Hard errors", "术语准确率": "Term accuracy", "查看门禁": "View gate", "固定 Gold Set 与失败回归": "Fixed Gold Set and regression cases", "启用 Gold 样本": "Active Gold samples", "启用回归案例": "Active regression cases", "运行门禁": "Run gate", "管理固定质量资产": "Manage fixed quality assets", "从人工终稿预览 Gold Set": "Preview Gold Set from human finals", "个样本": "samples", "确认建立并启用": "Create and enable", "按最新证据重建回归集": "Rebuild regression suite", "启用候选": "Activate candidate", "当前候选评测和门禁已通过，可由你确认启用。": "This candidate has passed evaluation and current gate checks. You can activate it.", "需要当前候选的配对评测通过，且门禁结论覆盖最新质量资产。": "The candidate must pass paired evaluation and gate checks covering the current quality assets.", "确认启用候选": "Confirm activation", "确认启用": "Confirm activation", "规范内容": "Style instructions", "来源证据与变更原因": "Evidence and reasons for changes", "搜索原文、译文或来源": "Search source, translation or origin", "搜索学习证据": "Search learning evidence", "评测通过": "Evaluation passed", "需要复核": "Needs review", "未通过": "Failed", "已通过": "Passed", "已阻断": "Blocked", "证据不足": "Insufficient evidence", "交给 Agent 建批": "Ask agent to prepare batch", "直接解析建批": "Parse batch directly", "已交给当前会话的 Agent": "Sent to this session's agent", "已创建资源库": "Library created", "后台任务已提交，可在任务记录中查看进度。": "Background task submitted. Check task history for progress."});
+    Object.assign(words, {"当前项目": "Current project", "选择候选": "Select candidate", "评测结果已保存": "Evaluation result saved", "交给 Agent 审校": "Ask agent to review", "返回译段列表": "Back to segments", "页": "Page", "跳转页码": "Go to page", "搜索原文、译文或段号": "Search source, translation or number", "搜索译段": "Search segments", "译段筛选": "Segment filter", "上个问题": "Previous issue", "下个问题": "Next issue", "译段列表": "Segments", "未保存": "Unsaved", "当前任务分区": "Task sections", "任务概览": "Overview", "工作区资源": "Workspace resources", "关联原文件，Agent 按任务需要查阅；新批次使用最新版本。": "Link original files. The agent reads them as needed; new batches use their latest versions.", "关联工作区文件": "Link a workspace file", "关联文件": "Link file", "个文件": "files", "搜索文件名或路径": "Search file names or paths", "搜索资源文件": "Search resource files", "全部文件": "All files", "上一级": "Parent folder", "让 Agent 查看原文件": "Ask agent to read original", "文件版本": "File version", "项目资产库": "Project libraries", "术语按库管理；TM 按库、来源文件和条目逐层浏览。": "Browse terms by library and TM by library, source file and entry.", "术语库": "Term bases", "记忆库 TM": "Translation memory", "个库": "libraries", "条": "entries", "全部库（合并视图）": "All libraries (merged)", "打开": "Open", "启用": "Enable", "主 TM": "Master TM", "工作 TM": "Working TM", "参考 TM": "Reference TM", "优先级": "Priority", "新增库": "New library", "库名称": "Library name", "库用途": "Library role", "创建库": "Create library", "全部库": "All libraries", "未标注来源": "Unspecified source", "搜索来源文件": "Search source files", "查看条目": "View entries", "条人工终稿": "human final translations", "人工确认": "Human approved", "机器译文": "Machine translation", "已批准": "Approved", "草稿": "Draft", "此库暂无来源文件": "No source files in this library", "翻译进度": "Translation progress", "启用的术语库参与翻译检索。": "Enabled term bases participate in translation retrieval.", "主 TM 保存人工确认译文，工作 TM 保存机器译文，参考 TM 提供检索参考。": "Master TM stores human-approved translations, working TM stores machine translations, and reference TM supports retrieval.", "学习中心": "Learning center", "按当前项目积累人工终稿；候选通过评测和门禁后，由你启用。": "Learn from human final translations in this project. Activate a candidate after evaluation and gate checks.", "学习流程": "Learning workflow", "生效版本": "Active version", "候选": "Candidate", "门禁": "Gate", "暂无记录": "No record", "尚未评测": "Not evaluated", "可以启用": "Ready to activate", "等待检查": "Waiting for checks", "当前生效版本": "Active version", "策略内容": "Strategy", "使用当前版本的默认策略": "Uses the version's default strategy", "查看候选": "View candidates", "候选版本": "Candidate versions", "选择并评测": "Select for evaluation", "变更内容": "Changes", "暂无候选": "No candidates", "从人工确认的终稿生成候选，不会自动替换生效版本。": "Generate a candidate from human-approved final translations. It does not replace the active version automatically.", "受测候选": "Candidate under test", "先生成候选": "Generate a candidate first", "生效版本与候选评测": "Compare active version and candidate", "使用未参与候选学习的人工终稿做配对评测。": "Evaluate paired outputs on human final translations excluded from candidate training.", "开始评测": "Start evaluation", "个配对样本": "paired samples", "指标": "Metric", "QA 分数": "QA score", "硬错误": "Hard errors", "术语准确率": "Term accuracy", "查看门禁": "View gate", "固定 Gold Set 与失败回归": "Fixed Gold Set and regression cases", "启用 Gold 样本": "Active Gold samples", "启用回归案例": "Active regression cases", "运行门禁": "Run gate", "管理固定质量资产": "Manage fixed quality assets", "从人工终稿预览 Gold Set": "Preview Gold Set from human finals", "个样本": "samples", "确认建立并启用": "Create and enable", "按最新证据重建回归集": "Rebuild regression suite", "启用候选": "Activate candidate", "当前候选评测和门禁已通过，可由你确认启用。": "This candidate has passed evaluation and current gate checks. You can activate it.", "需要当前候选的配对评测通过，且门禁结论覆盖最新质量资产。": "The candidate must pass paired evaluation and gate checks covering the current quality assets.", "确认启用候选": "Confirm activation", "确认启用": "Confirm activation", "规范内容": "Style instructions", "来源证据与变更原因": "Evidence and reasons for changes", "搜索原文、译文或来源": "Search source, translation or origin", "搜索学习证据": "Search learning evidence", "评测通过": "Evaluation passed", "需要复核": "Needs review", "未通过": "Failed", "已通过": "Passed", "已阻断": "Blocked", "证据不足": "Insufficient evidence", "评测无效": "Evaluation invalid", "配对统计": "Paired statistics", "组配对": "paired cases", "统计判定": "Statistical verdict", "建议晋升": "Promote recommended", "配对统计判定回退": "Paired statistics show a regression", "无法下结论（证据不足或噪声）": "Inconclusive (insufficient evidence or noise)", "评测无效（语料体不匹配）": "Evaluation invalid (sample scope mismatch)", "交给 Agent 建批": "Ask agent to prepare batch", "直接解析建批": "Parse batch directly", "已交给当前会话的 Agent": "Sent to this session's agent", "已创建资源库": "Library created", "后台任务已提交，可在任务记录中查看进度。": "Background task submitted. Check task history for progress."});
     Object.assign(words, {
       "检查译文": "Check translation", "译文检查": "Translation checks", "终稿与学习": "Reviewed final", "待 memoQ 审校": "Awaiting memoQ review", "memoQ 人工终稿": "Human final from memoQ",
       "已关联人工终稿": "Reviewed final linked", "关联人工终稿": "Link reviewed final", "人工终稿相对路径": "Reviewed file path", "终稿记忆库": "Final translation memory", "终稿关联报告": "Final file report", "更换或重新关联终稿": "Link an updated final",
@@ -500,7 +500,8 @@ window.__ModuleLoader__.load({
       "旧版记录": "Legacy record", "部分完成": "Partially completed", "段旧版译文未记录此阶段": "legacy segments have no record of this stage",
       "资源编译": "Resource compilation", "资产分类": "Asset categories", "结合当前工作区最新资源，核对原文与译文。": "Check source and translation against the current workspace resources.",
       "将本批次译文写回文件，保存到工作区。": "Write this batch's translations to a file in the workspace.",
-      "输出目录与数据备份": "Output and backups", "规则开关与严重度": "Rules and severity", "模型选择与输出预算": "Model and output budget", "评分与质量阈值": "Quality thresholds", "原件查阅与工具轮数": "Original files and tool rounds", "样本积累与评测": "Samples and evaluation", "资源匹配与检索": "Resource retrieval", "文字与标点规范": "Text and punctuation", "任务执行参数": "Execution parameters", "分组翻译": "Translation groups", "初译与校对的分组上限": "Translation and proofreading group limits"
+      "输出目录与数据备份": "Output and backups", "规则开关与严重度": "Rules and severity", "模型选择与输出预算": "Model and output budget", "评分与质量阈值": "Quality thresholds", "原件查阅与工具轮数": "Original files and tool rounds", "样本积累与评测": "Samples and evaluation", "资源匹配与检索": "Resource retrieval", "文字与标点规范": "Text and punctuation", "任务执行参数": "Execution parameters", "分组翻译": "Translation groups", "初译与校对的分组上限": "Translation and proofreading group limits",
+      "Kami 任务模型": "Kami task model", "用于翻译、语境分析、QA 和学习评测等 Kami 任务。默认跟随 DSH 会话模型；单独指定后不影响 DSH 对话与 Agent。": "Used by Kami translation, context analysis, QA, and learning. Follows the DSH session model by default; a separate choice does not affect DSH chat or the Agent.", "Kami 任务模型来源": "Kami task model source", "跟随 DSH 会话模型": "Follow the DSH session model", "单独指定模型": "Use a separate model", "Kami 提供商": "Kami provider", "Kami 模型": "Kami model", "Kami 思考强度": "Kami reasoning effort", "保存 Kami 模型": "Save Kami model", "Kami 任务模型已保存": "Kami task model saved", "Kami 任务模型改为跟随 DSH 会话模型": "Kami tasks now follow the DSH session model", "当前 Kami 任务模型": "Current Kami task model", "当前 Kami 任务模型：跟随 DSH 会话模型": "Current Kami task model: following the DSH session model", "DSH 会话模型": "DSH session model", "DSH 会话模型（对话与 Agent）": "DSH session model (chat and Agent)", "刷新模型信息": "Refresh model info", "应用模型与思考强度": "Apply model and reasoning effort",
     });
     Object.assign(words, { "正在修订候选": "Revising candidate", "修订轮次": "Revision round", "继续修订一版": "Revise once more", "重试失败样本": "Retry failed samples" });
     Object.assign(words, {
@@ -1032,24 +1033,35 @@ window.__ModuleLoader__.load({
     }
     function ExportPanel({ model, run, t, onFinal, review }) {
       const [path, setPath] = useState(""), id = run.batchId, key = `export:${id}`, receipt = model.view.exports[id];
+      const [conflict, setConflict] = useState(null), [overwriteArmed, setOverwriteArmed] = useState(false);
       const issues = run.exportIssues || [], repairKey = `export-repair:${id}`;
       const busy = editingLocked(run) || model.dirty() || run.contextBriefPending;
       const canExport = !issues.length && !busy && !model.view.operations[`qa:${id}`]?.pending && run.segments.some(segment => segment.translation?.trim());
       const repair = () => model.ask(`请修复当前 Kami 批次的导出问题。用 kami_workbench GET /api/batch/run/${encodeURIComponent(id)}/export-repair?projectId=${encodeURIComponent(model.view.projectId)} 查看问题（在 path 查询串用 offset、limit 分页，工具的 offset 固定为 0；修复后列表会缩短，重新查询第一页，跳过已人工确认的段）。逐段对照原文与现译，保留语义及原有标签顺序。只对该列表中未人工确认的段，POST /api/batch/run/${encodeURIComponent(id)}/export-repair，body 为 {projectId:${JSON.stringify(model.view.projectId)}, segmentId, before:读取的完整旧译文, translation:修复译文}。失败请报告具体原因。最后再 GET 核对剩余数量，无须整批翻译或导出。`, repairKey);
       const diagnose = () => model.ask(`请排查 Kami 当前批次 ${JSON.stringify(id)} 的导出错误 ${JSON.stringify(model.view.operations[key]?.error)}。先核实工作区输出文件和后台导出任务，确认文件是否已经生成。检查已保存的原文件和错误记录，说明失败原因和处理结果；如有 XLIFF 标签问题，使用本批次 export-repair 接口逐段修复。保留已有文件，避免重复写出或重跑翻译。`, repairKey);
-      const write = () => model.perform(key, async (token) => {
-        const result = await model.request({ action: "export", batchId: id, projectId: token.view.projectId, mode: "writeback", outputPath: path.trim() }, token);
+      const write = (mode) => model.perform(key, async (token) => {
+        const result = await model.request({ action: "export", batchId: id, projectId: token.view.projectId, mode: "writeback", outputPath: path.trim(), ...(mode ? { conflict: mode } : {}) }, token);
+        if (result?.conflict) { setConflict(result.conflict); setOverwriteArmed(false); return; }
+        setConflict(null); setOverwriteArmed(false);
         token.view.exports[id] = { ...result, at: new Date().toISOString() };
       });
       return h("section", { className: "card stack export-panel" }, h("div", { className: "panel-heading" }, h("span", { className: "surface-icon" }, h(Glyph, { name: "export", size: 22 })), h("div", null, h("h3", null, t("工作区导出")), h("p", { className: "muted" }, t("将本批次译文写回文件，保存到工作区。")))),
         h("label", null, t("导出路径"), h("input", { value: path, placeholder: `${model.workspace?.config?.outputDirectory || "outputs"}/`, onChange: (event) => setPath(event.target.value) })),
-        h("p", { className: "muted" }, t("留空使用工作区默认输出目录；同名文件会报错。")),
+        h("p", { className: "muted" }, t("留空使用工作区默认输出目录；同名文件会提示覆盖或改名。")),
+        conflict && h("div", { className: "notice stack", role: "alert" }, h("strong", null, t("同名文件已存在")), h("p", null, h("code", null, conflict.path)),
+          h("p", { className: "muted" }, conflict.protected ? conflict.reason || t("这个文件是原件或工作区配置，不能覆盖。") : t("可以覆盖该文件、自动改名另存，或修改上面的导出路径后重试。")),
+          h("div", { className: "button-row" },
+            !conflict.protected && (overwriteArmed
+              ? h(Button, { small: true, primary: true, onClick: () => write("overwrite") }, t("确认覆盖"))
+              : h(Button, { small: true, onClick: () => setOverwriteArmed(true) }, t("覆盖"))),
+            h(Button, { small: true, onClick: () => write("rename") }, t("自动改名另存")),
+            h(Button, { small: true, quiet: true, onClick: () => { setConflict(null); setOverwriteArmed(false); } }, t("取消")))),
         issues.length > 0 && h("div", { className: "resource-row stack", role: "alert" }, h("strong", null, `${t("导出前需修复")} · ${issues.length} ${t("段")}`),
           ...issues.map(issue => h("div", { key: issue.segmentId, className: "button-row" }, h("span", null, `#${issue.index}${issue.unitId && String(issue.unitId) !== String(issue.index) ? ` · XLIFF ${issue.unitId}` : ""} · ${issue.reason}`), h(Button, { small: true, quiet: true, onClick: () => review(issue.segmentId) }, t("查看译段")))),
           h("div", { className: "button-row" }, issues.some(issue => !issue.accepted) && h(Button, { primary: true, small: true, busy: model.view.operations[repairKey]?.pending, disabled: busy, onClick: repair }, t("让 Agent 修复")), h(Button, { small: true, onClick: () => model.perform(`export-check:${id}`, token => model.loadRun(token, id)) }, t("重新核对"))),
           h(Feedback, { model, name: repairKey, t }), h(Feedback, { model, name: `export-check:${id}`, t })),
-        h(Button, { primary: true, onClick: write, busy: model.view.operations[key]?.pending, disabled: !canExport }, t("导出文件")),
-        model.dirty() && h("p", { className: "muted" }, t("未保存译文不会用于检查或导出。")), h(Feedback, { model, name: key, retry: canExport ? write : undefined, t }),
+        h(Button, { primary: true, onClick: () => write(), busy: model.view.operations[key]?.pending, disabled: !canExport }, t("导出文件")),
+        model.dirty() && h("p", { className: "muted" }, t("未保存译文不会用于检查或导出。")), h(Feedback, { model, name: key, retry: canExport ? () => write() : undefined, t }),
         !issues.length && model.view.operations[key]?.error && h("div", { className: "stack" }, h("div", { className: "button-row" }, h(Button, { small: true, disabled: busy, busy: model.view.operations[repairKey]?.pending, onClick: diagnose }, t("让 Agent 排查导出错误"))), h(Feedback, { model, name: repairKey, t })),
         receipt && h("div", { className: "notice", role: "status" }, h("strong", null, t("上次导出成功")), h("p", null, h("code", null, receipt.path)), h("span", { className: "muted" }, `${sizeText(receipt.bytes)} · ${timeText(receipt.at)}`)),
         ["mqxliff", "xliff"].includes(run.format) && h("div", { className: "stack" }, h("p", { className: "muted" }, t("导入 memoQ 并完成人工审校后，将双语终稿放回工作区，再关联到本批次。")), h(Button, { onClick: onFinal, quiet: true }, t("关联人工终稿"))));
@@ -1282,7 +1294,6 @@ window.__ModuleLoader__.load({
       const gateKey = `learning-gate:${candidateId}`, loadGate = (token) => model.invoke(model.path("/api/quality/gate", { ...scope, ...(candidateId ? { skillId: candidateId } : {}) }, token), "GET", undefined, token);
       const gate = useSection(model, gateKey, loadGate, [candidateId]);
       const evaluation = (data.evaluations || []).find((item) => item.challengerSkillId === candidateId);
-      const benchmark = evaluation?.report?.benchmark;
       const automation = data.automation, automaticJob = (data.evaluationJobs || []).find((item) => item.jobId === automation?.jobId);
       const automationLabels = { waiting: "等待样本", proposing: "准备候选", revising: "正在修订候选", evaluating: "自动评测中", gating: "自动门禁中", blocked: "需要处理", ready: "等待确认启用" };
       const automaticStep = automation?.candidateId === candidateId ? automation.status : "";
@@ -1292,7 +1303,7 @@ window.__ModuleLoader__.load({
         : ({ waiting: "补齐人工终稿后自动评测", proposing: "自动生成候选策略", revising: "生成修订稿后自动复评", evaluating: "评测完成后自动检查门禁", gating: "门禁完成后自动判断", ready: "等待你确认启用" })[automation.status];
       const evaluationKey = `evaluate-learning:${candidateId}`, gateActionKey = `run-gate:${candidateId}`, activationKey = `activate-learning:${candidateId}`;
       const canPromote = promotionReady(evaluation, gate, candidateId) && candidate?.parentId === champion?.id && evaluation?.championSkillId === champion?.id;
-      const statuses = { promote: "评测通过", needs_review: "需要复核", reject: "未通过", pass: "已通过", block: "已阻断", insufficient: "证据不足", not_run: "尚未运行" };
+      const statuses = { promote: "评测通过", needs_review: "需要复核", reject: "未通过", pass: "已通过", block: "已阻断", insufficient: "证据不足", inconsistent: "评测无效", not_run: "尚未运行" };
       const operation = (key, path, body = {}) => model.perform(key, async (token) => {
         const value = await model.invoke(path, "POST", scopeArgs(model, token, { ...scope, ...body }), token);
         if (value.skill?.id && key === "generate") { setSelected(value.skill.id); setStep("candidates"); }
@@ -1344,8 +1355,22 @@ window.__ModuleLoader__.load({
         ["evaluation", "gate", "activate"].includes(step) && h("div", { className: "candidate-picker" }, h("label", null, t("受测候选"), h("select", { value: candidateId, onChange: (event) => setSelected(event.target.value) }, !candidates.length && h("option", { value: "" }, t("先生成候选")), ...candidates.map((item) => h("option", { key: item.id, value: item.id }, skillLabel(item, model.workspace?.project?.name || t("当前项目"), model.view.projectId)))))),
         step === "evaluation" && h("section", { className: "card stack" }, h("h3", null, t("生效版本与候选评测")), h("p", { className: "muted" }, t("使用未参与候选学习的人工终稿做配对评测。")),
           h(Button, { disabled: !candidateId, busy: model.view.operations[evaluationKey]?.pending, onClick: () => operation(evaluationKey, `/api/learning/skills/${encodeURIComponent(candidateId)}/evaluate`) }, t("开始评测")), h(Feedback, { model, name: evaluationKey, t }),
-          evaluation ? h(React.Fragment, null, h("span", { className: "badge" }, t(statuses[evaluation.decision] || evaluation.decision)), h("p", null, evaluation.report?.conclusion || evaluation.result?.conclusion || ""), h("p", { className: "muted" }, `${benchmark?.completedPairs ?? evaluation.sampleCount ?? 0} ${t("个配对样本")}`, benchmark?.repetitions > 1 && ` · ${t("每个样本 {n} 轮").replace("{n}", benchmark.repetitions)}`),
-            h("table", { className: "metric-table" }, h("thead", null, h("tr", null, h("th", null, t("指标")), h("th", null, t("生效版本")), h("th", null, t("候选")))), h("tbody", null, ...[["qaScore", "QA 分数"], ["hardErrorCount", "硬错误"], ["mandatoryTermAccuracy", "术语准确率"]].map(([key, label]) => h("tr", { key }, h("td", null, t(label)), h("td", null, Number.isFinite(evaluation.championMetrics?.[key]) ? evaluation.championMetrics[key] : "—"), h("td", null, Number.isFinite(evaluation.challengerMetrics?.[key]) ? evaluation.challengerMetrics[key] : "—")))))) : h(Empty, { title: "尚未评测", t }), h(Button, { quiet: true, onClick: () => setStep("gate") }, t("查看门禁"))),
+          evaluation ? h(React.Fragment, null, h("span", { className: "badge" }, t(statuses[evaluation.decision] || evaluation.decision)), h("p", null, evaluation.report?.conclusion || evaluation.result?.conclusion || ""),
+            (() => {
+              const report = evaluation.result || evaluation.report || {};
+              const rows = Array.isArray(report.metrics) && report.metrics.length ? report.metrics : [
+                { key: "qaScore", label: "QA 分数", champion: evaluation.championMetrics?.qaScore, candidate: evaluation.challengerMetrics?.qaScore },
+                { key: "hardErrors", label: "硬错误", champion: evaluation.championMetrics?.hardErrorCount, candidate: evaluation.challengerMetrics?.hardErrorCount },
+                { key: "termAccuracy", label: "术语准确率", champion: evaluation.championMetrics?.mandatoryTermAccuracy, candidate: evaluation.challengerMetrics?.mandatoryTermAccuracy }
+              ];
+              const verdicts = { promote: "建议晋升", reject: "配对统计判定回退", inconclusive: "无法下结论（证据不足或噪声）", inconsistent: "评测无效（语料体不匹配）" };
+              return h(React.Fragment, null,
+                h("table", { className: "metric-table" }, h("thead", null, h("tr", null, h("th", null, t("指标")), h("th", null, t("生效版本")), h("th", null, t("候选")), h("th", null, t("配对统计")))),
+                  h("tbody", null, ...rows.map((row) => h("tr", { key: row.key }, h("td", null, t(row.label)), h("td", null, Number.isFinite(row.champion) ? row.champion : "—"), h("td", null, Number.isFinite(row.candidate) ? row.candidate : "—"), h("td", null, row.interval || "—"))))),
+                h("p", { className: "muted" }, `${t("统计判定")}：${t(verdicts[report.verdict] || report.verdict || "—")}${(report.reasons || []).length ? ` · ${report.reasons.join("；")}` : ""}`),
+                report.stats?.cases && h("p", { className: "muted" }, `${t("配对统计")}：${report.stats.cases} ${t("组配对")}${report.stats.repetitions > 1 ? ` · ${t("每个样本 {n} 轮").replace("{n}", report.stats.repetitions)}` : ""}`),
+                report.evaluationBasis && h("p", { className: "muted" }, report.evaluationBasis));
+            })()) : h(Empty, { title: "尚未评测", t }), h(Button, { quiet: true, onClick: () => setStep("gate") }, t("查看门禁"))),
         step === "gate" && h("section", { className: "card stack" }, h("div", { className: "section-heading" }, h("h3", null, t("固定 Gold Set 与失败回归")), h("span", { className: "badge" }, t(statuses[gate?.status] || "尚未运行"))), h(Feedback, { model, name: `section:${gateKey}`, hidePending: Object.hasOwn(model.view.sections, gateKey), retry: () => model.loadSection(gateKey, loadGate), t }),
           h("div", { className: "gate-metrics" }, h("div", null, h("strong", null, gate?.assets?.goldSampleCount || 0), h("span", null, t("启用 Gold 样本"))), h("div", null, h("strong", null, gate?.assets?.regressionCaseCount || 0), h("span", null, t("启用回归案例")))),
           gate?.assets && h("div", { className: "learning-meta" },
@@ -1372,40 +1397,77 @@ window.__ModuleLoader__.load({
       const info = useSection(model, "settings-model", load);
       const catalog = useSection(model, "settings-model-catalog", () => model.modelCatalog());
       const operation = model.view.operations["section:settings-model"];
-      const saving = model.view.operations["model-select"]?.pending;
-      useEffect(() => { if (info && !selection) setSelection({ provider: info.provider, model: info.model, reasoningEffort: info.reasoningEffort || "" }); }, [info, selection]);
+      const saving = model.view.operations["model-select"]?.pending, kamiSaving = model.view.operations["model-route"]?.pending;
+      const [kamiMode, setKamiMode] = useState(null), [kamiRole, setKamiRole] = useState(null);
+      useEffect(() => {
+        if (!info) return;
+        setKamiMode((current) => current ?? (info.kami ? "custom" : "follow"));
+        setKamiRole((current) => current ?? (info.kami ? { ...info.kami } : null));
+      }, [info]);
+      useEffect(() => { if (info && !selection) { const route = info.session || info; setSelection({ provider: route.provider, model: route.model, reasoningEffort: route.reasoningEffort || "" }); } }, [info, selection]);
       const groups = catalog?.groups || [], group = groups.find((item) => item.id === selection?.provider), selected = group?.models.find((item) => item.id === selection?.model);
+      const kamiGroup = groups.find((item) => item.id === (kamiRole?.provider || (info?.kami || {}).provider)), kamiSelected = kamiGroup?.models.find((item) => item.id === (kamiRole?.model || (info?.kami || {}).model));
       const choose = (provider, selectedModel) => setSelection({ provider, model: selectedModel?.id || "", reasoningEffort: selectedModel?.reasoning?.defaultEffort || "" });
-      const refresh = async () => { await model.loadSection("settings-model-catalog", () => model.modelCatalog()); const result = await model.loadSection("settings-model", load); if (result.ok) setSelection(null); };
+      const chooseKami = (provider, selectedModel) => setKamiRole({ provider, model: selectedModel?.id || "", reasoningEffort: selectedModel?.reasoning?.defaultEffort || "" });
+      const refresh = async () => { await model.loadSection("settings-model-catalog", () => model.modelCatalog()); const result = await model.loadSection("settings-model", load); if (result.ok) { setSelection(null); setKamiMode(null); setKamiRole(null); } };
       const apply = () => model.perform("model-select", async (token) => {
         if (!model.valid(token)) throw new Error("操作所属的会话或工作区已切换");
         await model.selectModel(model.sessionId, { provider: selection.provider, model: selection.model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) });
         token.view.sections["settings-model"] = null;
         const current = await model.request({ action: "model" }, token);
         token.view.sections["settings-model"] = current;
-        setSelection({ provider: current.provider, model: current.model, reasoningEffort: current.reasoningEffort || "" });
+        const route = current.session || (current.routeSource === "session" ? current : null);
+        if (route) setSelection({ provider: route.provider, model: route.model, reasoningEffort: route.reasoningEffort || "" });
         return "模型与思考强度已应用";
       });
-      return h("section", { className: "card stack", "aria-label": t("当前模型与生效参数") },
-        h("div", { className: "section-heading" }, h("h3", null, t("当前会话模型")), h(Button, { small: true, disabled: saving, busy: operation?.pending, onClick: refresh }, t("刷新模型信息"))),
-        h("p", { className: "muted" }, t("模型与思考强度同步到 DSH 会话，DSH 同时记住默认选择。新任务使用新选择，已运行的任务沿用启动时的模型。")),
-        selection && h("div", { className: "stack" },
-          h("label", null, t("提供商"), h("select", { "aria-label": t("提供商"), value: selection.provider, disabled: saving || !groups.length, onChange: (event) => { const next = groups.find((item) => item.id === event.target.value); choose(next.id, next.models[0]); } },
-            !group && h("option", { value: selection.provider }, selection.provider), ...groups.map((item) => h("option", { key: item.id, value: item.id }, item.name || item.id)))),
-          h("label", null, t("模型"), h("select", { "aria-label": t("模型"), value: selection.model, disabled: saving || !group?.models.length, onChange: (event) => choose(group.id, group.models.find((item) => item.id === event.target.value)) },
-            !selected && h("option", { value: selection.model }, selection.model), ...(group?.models || []).map((item) => h("option", { key: item.id, value: item.id }, item.name || item.id)))),
-          h("label", null, t("思考强度"), h("select", { "aria-label": t("思考强度"), value: selected?.reasoning ? selection.reasoningEffort : "", disabled: saving || !selected?.reasoning, onChange: (event) => setSelection({ ...selection, reasoningEffort: event.target.value }) },
-            h("option", { value: "" }, t(selected?.reasoning ? "提供商默认" : "该模型未提供思考强度选项")), ...(selected?.reasoning?.efforts || []).map((effort) => h("option", { key: effort.id, value: effort.id }, t(({ off: "关闭思考", low: "低", medium: "中", high: "高", max: "最高" })[effort.id] || effort.name || effort.id)))))),
-        h(Feedback, { model, name: "section:settings-model-catalog", retry: refresh, t }),
-        ...(catalog?.failures || []).map((failure) => h("p", { key: failure.id, className: "muted" }, `${failure.name}：${failure.message}`)),
-        h("div", { className: "button-row" }, h(Button, { primary: true, busy: saving, disabled: !selected, onClick: apply }, t("应用模型与思考强度"))),
-        h(Feedback, { model, name: "model-select", t }),
-        info && !operation?.error && h("div", { className: "stack" },
-          h("strong", null, `${info.provider} / ${info.model}`),
-          h("span", null, `${t("思考强度")}：${info.reasoningEffort || t("提供商默认")}`),
-          h("span", null, `${t("实际初始输出上限")}：${info.maxTokens ?? t("提供商未返回数值")} ${info.maxTokens ? "token" : ""}`),
-          h("span", { className: "muted" }, t(info.source === "kami" ? "输出预算来源：Kami 已保存设置" : "输出预算来源：DSH 会话或提供商"))),
-        h(Feedback, { model, name: "section:settings-model", retry: () => model.loadSection("settings-model", load), t }));
+      const follow = (kamiMode || (info?.kami ? "custom" : "follow")) === "follow";
+      const saveKami = () => model.perform("model-route", async (token) => {
+        if (!model.valid(token)) throw new Error("操作所属的会话或工作区已切换");
+        const route = follow ? null : { provider: kamiRole?.provider || "", model: kamiRole?.model || "", ...(kamiRole?.reasoningEffort ? { reasoningEffort: kamiRole.reasoningEffort } : {}) };
+        const value = await model.request({ action: "model-route", route }, token);
+        token.view.sections["settings-model"] = value;
+        setKamiMode(value.kami ? "custom" : "follow"); setKamiRole(value.kami ? { ...value.kami } : null);
+        const session = value.session || (value.routeSource === "session" ? value : null);
+        if (session) setSelection({ provider: session.provider, model: session.model, reasoningEffort: session.reasoningEffort || "" });
+        return value.kami ? "Kami 任务模型已保存" : "Kami 任务模型改为跟随 DSH 会话模型";
+      });
+      const effective = info && !operation?.error ? info : null, sessionInfo = effective ? effective.session || (effective.routeSource === "session" ? effective : null) : null;
+      return h(React.Fragment, null,
+        h("section", { className: "card stack", "aria-label": t("Kami 任务模型") },
+          h("div", { className: "section-heading" }, h("h3", null, t("Kami 任务模型")), h(Button, { small: true, disabled: saving, busy: operation?.pending, onClick: refresh }, t("刷新模型信息"))),
+          h("p", { className: "muted" }, t("用于翻译、语境分析、QA 和学习评测等 Kami 任务。默认跟随 DSH 会话模型；单独指定后不影响 DSH 对话与 Agent。")),
+          h("label", null, t("Kami 任务模型来源"), h("select", { "aria-label": t("Kami 任务模型来源"), value: follow ? "follow" : "custom", disabled: saving || kamiSaving, onChange: (event) => { const next = event.target.value; setKamiMode(next); if (next === "custom" && !kamiRole) { const first = groups[0]; chooseKami(first?.id || "", first?.models?.[0]); } } },
+            h("option", { value: "follow" }, t("跟随 DSH 会话模型")), h("option", { value: "custom" }, t("单独指定模型")))),
+          !follow && h("div", { className: "stack" },
+            h("label", null, t("Kami 提供商"), h("select", { "aria-label": t("Kami 提供商"), value: kamiRole?.provider || "", disabled: saving || kamiSaving || !groups.length, onChange: (event) => { const next = groups.find((item) => item.id === event.target.value); chooseKami(next.id, next.models[0]); } },
+              !kamiGroup && kamiRole?.provider && h("option", { value: kamiRole.provider }, kamiRole.provider), ...groups.map((item) => h("option", { key: item.id, value: item.id }, item.name || item.id)))),
+            h("label", null, t("Kami 模型"), h("select", { "aria-label": t("Kami 模型"), value: kamiRole?.model || "", disabled: saving || kamiSaving || !kamiGroup?.models.length, onChange: (event) => chooseKami(kamiGroup.id, kamiGroup.models.find((item) => item.id === event.target.value)) },
+              !kamiSelected && kamiRole?.model && h("option", { value: kamiRole.model }, kamiRole.model), ...(kamiGroup?.models || []).map((item) => h("option", { key: item.id, value: item.id }, item.name || item.id)))),
+            h("label", null, t("Kami 思考强度"), h("select", { "aria-label": t("Kami 思考强度"), value: kamiSelected?.reasoning ? kamiRole?.reasoningEffort || "" : "", disabled: saving || kamiSaving || !kamiSelected?.reasoning, onChange: (event) => setKamiRole({ ...kamiRole, reasoningEffort: event.target.value }) },
+              h("option", { value: "" }, t(kamiSelected?.reasoning ? "提供商默认" : "该模型未提供思考强度选项")), ...(kamiSelected?.reasoning?.efforts || []).map((effort) => h("option", { key: effort.id, value: effort.id }, t(({ off: "关闭思考", low: "低", medium: "中", high: "高", max: "最高" })[effort.id] || effort.name || effort.id)))))),
+          h("div", { className: "button-row" }, h(Button, { primary: true, busy: kamiSaving, disabled: saving || (!follow && (!kamiGroup || !kamiSelected)), onClick: saveKami }, t("保存 Kami 模型"))),
+          h(Feedback, { model, name: "model-route", t }),
+          h("Feedback", { model, name: "section:settings-model-catalog", retry: refresh, t }),
+          ...(catalog?.failures || []).map((failure) => h("p", { key: failure.id, className: "muted" }, `${failure.name}：${failure.message}`)),
+          effective && h("p", { className: "muted" }, effective.kami ? `${t("当前 Kami 任务模型")}：${effective.kami.provider} / ${effective.kami.model}` : t("当前 Kami 任务模型：跟随 DSH 会话模型"))),
+        h("section", { className: "card stack", "aria-label": t("DSH 会话模型") },
+          h("h3", null, t("DSH 会话模型（对话与 Agent）")),
+          h("p", { className: "muted" }, t("模型与思考强度同步到 DSH 会话，DSH 同时记住默认选择。新任务使用新选择，已运行的任务沿用启动时的模型。")),
+          selection && h("div", { className: "stack" },
+            h("label", null, t("提供商"), h("select", { "aria-label": t("提供商"), value: selection.provider, disabled: saving || !groups.length, onChange: (event) => { const next = groups.find((item) => item.id === event.target.value); choose(next.id, next.models[0]); } },
+              !group && h("option", { value: selection.provider }, selection.provider), ...groups.map((item) => h("option", { key: item.id, value: item.id }, item.name || item.id)))),
+            h("label", null, t("模型"), h("select", { "aria-label": t("模型"), value: selection.model, disabled: saving || !group?.models.length, onChange: (event) => choose(group.id, group.models.find((item) => item.id === event.target.value)) },
+              !selected && h("option", { value: selection.model }, selection.model), ...(group?.models || []).map((item) => h("option", { key: item.id, value: item.id }, item.name || item.id)))),
+            h("label", null, t("思考强度"), h("select", { "aria-label": t("思考强度"), value: selected?.reasoning ? selection.reasoningEffort : "", disabled: saving || !selected?.reasoning, onChange: (event) => setSelection({ ...selection, reasoningEffort: event.target.value }) },
+              h("option", { value: "" }, t(selected?.reasoning ? "提供商默认" : "该模型未提供思考强度选项")), ...(selected?.reasoning?.efforts || []).map((effort) => h("option", { key: effort.id, value: effort.id }, t(({ off: "关闭思考", low: "低", medium: "中", high: "高", max: "最高" })[effort.id] || effort.name || effort.id)))))),
+          h("div", { className: "button-row" }, h(Button, { primary: true, busy: saving, disabled: !selected, onClick: apply }, t("应用模型与思考强度"))),
+          h(Feedback, { model, name: "model-select", t }),
+          sessionInfo && h("div", { className: "stack" },
+            h("strong", null, `${sessionInfo.provider} / ${sessionInfo.model}`),
+            h("span", null, `${t("思考强度")}：${sessionInfo.reasoningEffort || t("提供商默认")}`),
+            h("span", null, `${t("实际初始输出上限")}：${sessionInfo.maxTokens ?? t("提供商未返回数值")} ${sessionInfo.maxTokens ? "token" : ""}`),
+            h("span", { className: "muted" }, t(sessionInfo.source === "kami" ? "输出预算来源：Kami 已保存设置" : "输出预算来源：DSH 会话或提供商"))),
+          h(Feedback, { model, name: "section:settings-model", retry: () => model.loadSection("settings-model", load), t })));
     }
     function SettingsView({ model, t }) {
       const data = useSection(model, "settings", (token) => model.invoke("/api/settings", "GET", undefined, token));

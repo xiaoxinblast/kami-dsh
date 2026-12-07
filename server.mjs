@@ -55,7 +55,7 @@ import { deleteBatchOriginal, readBatchOriginal, saveBatchOriginal } from "./src
 import { extractXliffPairs } from "./src/xliff-document.mjs";
 import { runTaskPool } from "./src/task-pool.mjs";
 import { externalReviewTrajectoryPatch, linkExternalReviewTrajectories, matchReviewPairsToSegments } from "./src/external-review.mjs";
-import { DEFAULT_TRANSLATION_STRATEGY, createDefaultTranslationSkill, effectiveStrategyValue, evaluateSkillPromotion, normalizedEditDistance, isCompletedHumanFinal, selectSkillHoldout, summarizeTrajectoryAttribution, validateCandidatePromotionState } from "./src/learning-engine.mjs";
+import { DEFAULT_TRANSLATION_STRATEGY, createDefaultTranslationSkill, effectiveStrategyValue, evaluateSkillPromotion, normalizedEditDistance, isCompletedHumanFinal, selectSkillHoldoutReport, summarizeTrajectoryAttribution, validateCandidatePromotionState } from "./src/learning-engine.mjs";
 import { benchmarkTranslationSkill, benchmarkLineBreakMarkers, createBenchmarkSnapshot } from "./src/skill-benchmark.mjs";
 import { createEvaluationJobRunner } from "./src/evaluation-jobs.mjs";
 import { createLearningJobTaskBridge } from "./src/learning-task-bridge.mjs";
@@ -335,6 +335,11 @@ async function loadGateAssets(scope) {
  */
 async function runQualityGate({ scope, skill, triggeredBy = "", onProgress = null, shouldCancel = null }) {
   const assets = await loadGateAssets(scope);
+  const gateThresholds = {
+    regressionPassRate: getSettings().learning.gateRegressionPassRate,
+    minimumRegressionCases: getSettings().learning.gateMinimumRegressionCases,
+    regressionMinimumSimilarity: getSettings().learning.gateRegressionSimilarity
+  };
   // 回归案例会随每次审校回填累积，按改动幅度封顶取前 N 条；Gold 样本是固定的，不封顶。
   const gateCases = selectGateCases(assets.cases, getSettings().learning.gateRegressionCaseLimit);
   // 同一条原文只翻一次：Gold 与回归重叠、回归集内部同句都合并成一次执行，
@@ -360,7 +365,9 @@ async function runQualityGate({ scope, skill, triggeredBy = "", onProgress = nul
         break;
       }
       try {
-        const benchmark = await benchmarkTranslationSkill(skill, { id: entry.key, source: entry.source }, { snapshot });
+        // 门禁只做确定性判定（术语/事实/占位符/复现旧稿/与终稿相似度），
+        // 不再为每个样本额外跑一次 AIQA，成本减半、失败面也减半。
+        const benchmark = await benchmarkTranslationSkill(skill, { id: entry.key, source: entry.source }, { snapshot, skipAiQa: true });
         executed += 1;
         const record = { translation: benchmark.translation, qaScore: benchmark.qaScore, hardErrorCount: benchmark.hardErrorCount, latencyMs: benchmark.latencyMs, costUsd: benchmark.costUsd };
         for (const sample of entry.gold) goldResults.push({ ...record, id: sample.id });
@@ -373,17 +380,13 @@ async function runQualityGate({ scope, skill, triggeredBy = "", onProgress = nul
     }
   }
   const gold = evaluateGoldRun({ samples: assets.samples, results: goldResults });
-  const regression = evaluateRegressionRun({ cases: gateCases, results: regressionResults });
-  const gate = decideReleaseGate({
-    regression,
-    gold,
-    thresholds: { regressionPassRate: getSettings().learning.gateRegressionPassRate }
-  });
+  const regression = evaluateRegressionRun({ cases: gateCases, results: regressionResults, thresholds: gateThresholds });
+  const gate = decideReleaseGate({ regression, gold, thresholds: gateThresholds });
   if (cancelled) {
-    // 中断产生的记录必须说清"结论无效"，而不是伪装成一次失败的质量判定。
-    gate.decision = "block";
+    // 中断产生的记录必须说清"结论无效"：这是证据不足，不是候选质量失败，也不能放行。
+    gate.decision = "insufficient";
     gate.allowed = false;
-    gate.blocking = [{ code: "gate_interrupted", message: `${cancelled}：已执行 ${executed} / ${queue.length} 个样本，结论无效` }, ...gate.blocking];
+    gate.blocking = [{ level: "insufficient", code: "gate_interrupted", message: `${cancelled}：已执行 ${executed} / ${queue.length} 个样本，结论无效` }, ...gate.blocking];
   }
   return {
     gate,
@@ -680,6 +683,15 @@ async function startQualityGateRun({ scope, skill, triggeredBy = "manual", reaso
     } finally {
       endBackgroundRun(task.id);
       qualityGateInFlight.delete(String(skill.id));
+      // 门禁跑完（无论结论）清理自动尝试标记：资产或候选变化后可以自动重跑，
+      // 不会被上一次中断留下的标记永久挡住。
+      try {
+        const current = await getTranslationSkill(skill.id);
+        if (current?.metadata?.automationGateAttempt) {
+          const { automationGateAttempt: _attempt, ...metadata } = current.metadata;
+          await updateTranslationSkill(skill.id, { metadata });
+        }
+      } catch { /* 清理失败不影响门禁结论 */ }
       // 任务行可能已被删除（那时上面的进度更新会失败）：hold 必须在这里兜底释放，
       // 否则会话收尾判定会一直被这条不存在的任务挂住。
       workbenchSessionMonitor?.release(backgroundTaskHoldId(task.id));
@@ -1504,6 +1516,10 @@ function trajectoryToEvaluationSample(trajectory, { variant = "champion" } = {})
   };
 }
 
+function formatEvaluationMetric(value) {
+  return value === null || value === undefined || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(3);
+}
+
 function learningEvaluationUiReport(result) {
   const requireCost = result.appliedGuardrails?.requireCost
     ?? result.gates?.some((item) => item.id === "cost")
@@ -1511,19 +1527,30 @@ function learningEvaluationUiReport(result) {
   const costBasis = requireCost
     ? "模型调用成本已计量，并参与本次成本回退门禁。"
     : "本次未启用成本门禁（requireCost=false）；成本即使可见也不影响晋升结论。";
+  const stats = result.stats || {};
+  const intervalText = (key) => {
+    const value = stats[key];
+    return value ? `95% CI ${formatEvaluationMetric(value.low)} ~ ${formatEvaluationMetric(value.high)}` : "";
+  };
+  const winRate = stats.winRate || {};
+  const hardErrors = stats.hardErrors || {};
   return {
     promotable: result.promotable,
     status: result.status,
+    verdict: result.verdict || "",
+    reasons: result.reasons || [],
     conclusion: result.reportZh,
     gates: result.gates,
     guardrails: result.appliedGuardrails || {},
-    evaluationBasis: `同一人工批准留出集上的「生效版本 / 候选版本」隔离重跑；重跑前剔除与留出原文同源的翻译记忆、QA 案例和风格/画像正反例，防止标准答案泄漏进评测上下文；人工采纳率为相对人工终稿的自动近似指标，不冒充新增人工投票；${costBasis}`,
+    stats: result.stats || null,
+    evaluationBasis: `同一人工批准留出集上的「生效版本 / 候选版本」隔离重跑；按 case 聚类的配对 bootstrap 95% CI 与 McNemar 检验替代点估计；重跑前剔除与留出原文同源的翻译记忆、QA 案例和风格/画像正反例，防止标准答案泄漏进评测上下文；人工采纳率为相对人工终稿的自动近似指标，不冒充新增人工投票；${costBasis}`,
     metrics: [
-      { key: "termAccuracy", label: "强制术语正确率", unit: "%", higherIsBetter: true, champion: result.championMetrics.mandatoryTermAccuracy, candidate: result.challengerMetrics.mandatoryTermAccuracy, delta: result.deltas.mandatoryTermAccuracy },
-      { key: "hardErrors", label: "硬错误数", unit: "", higherIsBetter: false, champion: result.championMetrics.hardErrorCount, candidate: result.challengerMetrics.hardErrorCount, delta: result.deltas.hardErrorCount },
-      { key: "qaScore", label: "AIQA 平均分", unit: "分", higherIsBetter: true, champion: result.championMetrics.qaScore, candidate: result.challengerMetrics.qaScore, delta: result.deltas.qaScore },
-      { key: "editDistance", label: "人工编辑距离", unit: "%", higherIsBetter: false, champion: result.championMetrics.humanEditDistance, candidate: result.challengerMetrics.humanEditDistance, delta: result.deltas.humanEditDistance },
-      { key: "acceptanceRate", label: "人工采纳率", unit: "%", higherIsBetter: true, champion: result.championMetrics.humanAcceptanceRate, candidate: result.challengerMetrics.humanAcceptanceRate, delta: result.deltas.humanAcceptanceRate }
+      { key: "termAccuracy", label: "强制术语正确率", unit: "%", higherIsBetter: true, champion: result.championMetrics.mandatoryTermAccuracy, candidate: result.challengerMetrics.mandatoryTermAccuracy, delta: result.deltas.mandatoryTermAccuracy, interval: "" },
+      { key: "hardErrors", label: "硬错误数", unit: "", higherIsBetter: false, champion: result.championMetrics.hardErrorCount, candidate: result.challengerMetrics.hardErrorCount, delta: result.deltas.hardErrorCount, interval: hardErrors.discordant ? `McNemar p=${formatEvaluationMetric(hardErrors.pValue)}` : "" },
+      { key: "qaScore", label: "AIQA 平均分", unit: "分", higherIsBetter: true, champion: result.championMetrics.qaScore, candidate: result.challengerMetrics.qaScore, delta: result.deltas.qaScore, interval: intervalText("qaScore") },
+      { key: "editDistance", label: "人工编辑距离", unit: "%", higherIsBetter: false, champion: result.championMetrics.humanEditDistance, candidate: result.challengerMetrics.humanEditDistance, delta: result.deltas.humanEditDistance, interval: intervalText("editDistance") },
+      { key: "acceptanceRate", label: "人工采纳率", unit: "%", higherIsBetter: true, champion: result.championMetrics.humanAcceptanceRate, candidate: result.challengerMetrics.humanAcceptanceRate, delta: result.deltas.humanAcceptanceRate, interval: intervalText("humanAcceptance") },
+      { key: "editDistanceWinRate", label: "编辑距离胜率", unit: "%", higherIsBetter: true, champion: 0.5, candidate: winRate.winRate, delta: winRate.winRate === null || winRate.winRate === undefined ? null : winRate.winRate - 0.5, interval: (winRate.challengerWins || winRate.championWins) ? `候选胜 ${winRate.challengerWins || 0} / 生效胜 ${winRate.championWins || 0}；McNemar p=${formatEvaluationMetric(winRate.pValue)}` : "" }
     ]
   };
 }
@@ -3491,27 +3518,36 @@ async function prepareSkillEvaluation(id, body) {
   const champion = await ensureChampionTranslationSkill(scope);
   assertCurrentCandidate(challenger, champion);
   const trajectories = await listLearningSampleIndex(scope);
-  const selected = selectSkillHoldout(trajectories, { scope, candidate: challenger, limit: 60 });
+  const holdout = selectSkillHoldoutReport(trajectories, { scope, candidate: challenger, limit: 60, minimum: 20 });
+  const selected = holdout.samples;
   const evaluationPool = await loadLearningSampleDetails(selected);
   if (evaluationPool.length < 20) {
     // 证据不足：不发起任何模型调用，直接生成可审计的 insufficient 结论。
+    // 两侧都用真实留出轨迹构造样本，不能把同一变体的译文伪装成对照。
     const championSamples = evaluationPool.map((item) => trajectoryToEvaluationSample(item, { variant: "champion" }));
-    const challengerSamples = evaluationPool.map((item) => trajectoryToEvaluationSample(item, { variant: "champion" }));
+    const challengerSamples = evaluationPool.map((item) => trajectoryToEvaluationSample(item, { variant: "challenger" }));
     const result = evaluateSkillPromotion({
       scope,
       champion: { id: champion.id, scope, samples: championSamples },
       challenger: { id: challenger.id, scope, samples: challengerSamples },
       minSamples: 20,
       minimumCoverage: 0.8,
-      guardrails: { requireCost: false }
+      guardrails: { requireCost: false },
+      trainingBuckets: challenger.metadata?.trainingBuckets || null
     });
     const report = learningEvaluationUiReport(result);
-    report.conclusion = `证据不足：当前只有 ${evaluationPool.length} 条未参与本候选学习的人工批准终稿，至少需要 20 条才会真正重跑「生效版本 / 候选版本」并开放晋升。`;
+    const bucketGap = Object.entries(holdout.missingByBucket || {}).map(([bucket, count]) => `${bucket} 语体还缺 ${count} 条`).join("；");
+    report.conclusion = `证据不足：当前只有 ${evaluationPool.length} 条未参与本候选学习的人工批准终稿${holdout.requestedBuckets?.length ? `（目标语体：${holdout.requestedBuckets.join("、")}）` : ""}${bucketGap ? `；${bucketGap}` : ""}，至少需要 20 条才会真正重跑「生效版本 / 候选版本」并开放晋升。`;
+    report.status = "insufficient";
+    report.verdict = "inconclusive";
+    report.reasons = ["留出样本不足"];
     report.benchmark = {
       requestedPairs: evaluationPool.length,
       completedPairs: 0,
       failedPairs: 0,
       failures: [],
+      buckets: holdout.buckets,
+      trainingBuckets: holdout.trainingBuckets,
       isolation: { excludedMemories: 0, excludedQaCases: 0, excludedStyleExamples: 0, excludedUserProfileExamples: 0, totalExcluded: 0 }
     };
     const evaluation = await saveSkillEvaluation({
@@ -9682,6 +9718,7 @@ const createSkillEvaluationJobs = () => createEvaluationJobRunner({
   concurrency: 5,
   automaticRetryLimit: 1,
   onCompleted: (job) => { triggerAutoProposal(job.scope); },
+  onFailed: (job) => { triggerAutoProposal(job.scope); },
   onChanged: syncLearningJobTask,
   deps: {
     getSkill: getTranslationSkill,
@@ -9784,8 +9821,12 @@ const autoProposer = createAutoProposer({
     getCurrentChampion: async (scope) => (await listTranslationSkills({ ...scope, status: "champion", limit: 1 }))[0] || null,
     countAcceptedTrajectories: (_scope, trajectories) => trajectories.filter(isCompletedHumanFinal).length,
     listActiveCandidates: async (scope) => {
-      const skills = await listTranslationSkills({ ...scope, limit: 20 });
-      return skills.filter((item) => ["challenger", "draft"].includes(item.status));
+      const [champion] = await listTranslationSkills({ ...scope, status: "champion", limit: 1 });
+      if (!champion) return [];
+      const skills = await listTranslationSkills({ ...scope, limit: 500 });
+      // 只统计仍挂在当前生效版本下的候选：父版本已过期或被替换的孤儿候选
+      // 既不会自动推进，也不该阻塞新的自动提议。
+      return skills.filter((item) => ["challenger", "draft"].includes(item.status) && String(item.parentId || "") === String(champion.id));
     },
     listTrajectories: listLearningSampleIndex,
     selectTrajectories: (trajectories) => selectProposalTrajectories(trajectories),
@@ -9838,17 +9879,26 @@ const createProjectLearningAutomation = () => createLearningAutomation({ deps: {
     };
     const [latest] = await listQualityRuns({ ...scope, skillId: candidate.id, limit: 1 });
     if (latest && gateRunCoversAssets(latest, assets)) {
-      return latest.decision === "pass"
-        ? { status: "ready", message: "评测与门禁已通过，等待你确认启用", assets: assetInfo, runId: String(latest.id) }
-        : { status: "blocked", message: `门禁未通过：${(latest.blocking || []).map((item) => item.message).join("；") || latest.decision}`,
-            assets: assetInfo, runId: String(latest.id), revisable: latest.decision === "block" && gateFailureCases(latest).length > 0 };
+      if (latest.decision === "pass") return { status: "ready", message: "评测与门禁已通过，等待你确认启用", assets: assetInfo, runId: String(latest.id) };
+      const failureMessages = (latest.blocking || []).map((item) => item.message).join("；") || latest.decision;
+      if (latest.decision === "insufficient") {
+        // 门禁没跑完 / 样本不足不是候选质量结论：不能放行，也不触发自动改版，只提示重跑。
+        return { status: "blocked", message: `门禁未完成或证据不足：${failureMessages}。可补充固定样本或手动重跑门禁。`, assets: assetInfo, runId: String(latest.id), revisable: false, canContinue: true, continueMode: "gate" };
+      }
+      return { status: "blocked", message: `门禁未通过：${failureMessages}`, assets: assetInfo, runId: String(latest.id),
+        revisable: latest.decision === "block" && gateFailureCases(latest).length > 0 };
     }
-    if (!assets.samples.length && !assets.cases.length) return { status: "blocked", message: "缺少启用的固定质量样本，请先建立 Gold Set 或回归集", assets: assetInfo };
+    if (!assets.samples.length && !assets.cases.length) return { status: "blocked", message: "缺少启用的固定质量样本，请先建立 Gold Set 或回归集", assets: assetInfo, canContinue: true, continueMode: "gate" };
     if (!getSettings().learning.autoGateEnabled) return { status: "blocked", message: "自动门禁已关闭，请手动运行门禁", assets: assetInfo };
     const assetKey = JSON.stringify([assets.goldSetVersions, assets.regressionSuiteVersions]);
     const current = await getTranslationSkill(candidate.id);
-    if (current.metadata?.automationGateAttempt === assetKey) return { status: "blocked", message: "本轮门禁未完成，自动尝试已结束，请查看任务记录后重试", assets: assetInfo };
-    await updateTranslationSkill(candidate.id, { metadata: { ...current.metadata, automationGateAttempt: assetKey } });
+    const attempt = current.metadata?.automationGateAttempt;
+    const attemptKey = typeof attempt === "string" ? attempt : attempt?.key;
+    const attemptAt = attempt && typeof attempt === "object" ? Date.parse(attempt.at || "") : NaN;
+    // 同一资产版本最多锁 2 小时：重启/中断后不能让候选永远停在"本轮门禁未完成"。
+    const attemptFresh = attemptKey === assetKey && Number.isFinite(attemptAt) && Date.now() - attemptAt < 2 * 60 * 60 * 1000;
+    if (attemptFresh) return { status: "blocked", message: "本轮门禁尚未完成，等待任务记录或稍后自动重试", assets: assetInfo, canContinue: true, continueMode: "gate" };
+    await updateTranslationSkill(candidate.id, { metadata: { ...current.metadata, automationGateAttempt: { key: assetKey, at: new Date().toISOString() } } });
     await startQualityGateRun({ scope, skill: candidate, triggeredBy: "auto:learning-evaluated", reason: "learning-evaluated" });
     return { status: "gating", message: "正在运行固定样本门禁", assets: assetInfo };
   },
@@ -9872,8 +9922,16 @@ async function startLearningServices() {
     await evaluationJobs.initialize();
     await styleEvaluationJobs.initialize();
     await evaluationJobs.recover();
-    for (const skill of await listTranslationSkills({ status: "champion", limit: 500 })) {
-      if (skill.metadata?.learningAutomation?.scope) triggerAutoProposal(skill.metadata.learningAutomation.scope);
+    // 恢复时扫描全部技能记录：历史中断的自动化状态可能写在已经被替换的版本上，
+    // 只遍历 champion 会漏掉这些作用域。
+    const seenRestoreScopes = new Set();
+    for (const skill of await listTranslationSkills({ limit: 1_000 })) {
+      const restoreScope = skill.metadata?.learningAutomation?.scope;
+      if (!restoreScope) continue;
+      const restoreKey = learningScopeKeyOf(restoreScope);
+      if (seenRestoreScopes.has(restoreKey)) continue;
+      seenRestoreScopes.add(restoreKey);
+      triggerAutoProposal(restoreScope);
     }
   } catch (error) {
     await Promise.allSettled([learningAutomation.stop(), evaluationJobs.stop(), styleEvaluationJobs.stop()]);

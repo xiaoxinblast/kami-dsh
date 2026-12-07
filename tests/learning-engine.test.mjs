@@ -300,7 +300,7 @@ test("同范围同评测集、质量不退步且存在实质收益时允许晋�
   assert.match(result.reportZh, /人工编辑距离/);
 });
 
-test("人工编辑距离在 0.5 个百分点容差内轻微回退时不阻断晋升", () => {
+test("人工编辑距离在 1 个百分点容差内轻微回退时不阻断晋升", () => {
   const championSamples = Array.from({ length: 20 }, (_, index) => sample(index, {
     qaScore: 92.65,
     humanEditDistance: 0.7276074819180859,
@@ -322,25 +322,28 @@ test("人工编辑距离在 0.5 个百分点容差内轻微回退时不阻断晋
   });
   const editGate = result.gates.find((item) => item.id === "human_edit");
 
-  assert.equal(DEFAULT_MAXIMUM_EDIT_DISTANCE_REGRESSION, 0.005);
+  assert.equal(DEFAULT_MAXIMUM_EDIT_DISTANCE_REGRESSION, 0.01);
   assert.equal(result.status, "promote");
   assert.equal(result.promotable, true);
   assert.equal(editGate.passed, true);
-  assert.match(editGate.detail, /变化 \+0\.2 个百分点，上限 \+0\.5 个百分点/);
+  assert.match(editGate.detail, /95% CI/);
 });
 
-test("人工编辑距离回退超过容差仍然阻止晋升，且可按作用域收紧为零容忍", () => {
+test("编辑距离回退超过 1 个百分点容差才阻止晋升，且可按作用域收紧为零容忍", () => {
   const championSamples = Array.from({ length: 5 }, (_, index) => sample(index, {
     qaScore: 92,
-    humanEditDistance: 0.72
+    humanEditDistance: 0.72,
+    humanAccepted: index < 2
   }));
   const beyondToleranceSamples = Array.from({ length: 5 }, (_, index) => sample(index, {
     qaScore: 94,
-    humanEditDistance: 0.726
+    humanEditDistance: 0.74,
+    humanAccepted: index < 3
   }));
   const mildlyWorseSamples = Array.from({ length: 5 }, (_, index) => sample(index, {
     qaScore: 94,
-    humanEditDistance: 0.722
+    humanEditDistance: 0.722,
+    humanAccepted: index < 3
   }));
   const common = {
     scope,
@@ -361,11 +364,11 @@ test("人工编辑距离回退超过容差仍然阻止晋升，且可按作用�
     guardrails: { maximumEditDistanceRegression: 0 }
   });
 
-  assert.equal(defaultResult.promotable, false);
+  assert.equal(defaultResult.status, "reject");
   assert.equal(defaultResult.gates.find((item) => item.id === "human_edit").passed, false);
-  assert.equal(tolerantResult.promotable, true);
-  assert.equal(strictResult.promotable, false);
-  assert.equal(strictResult.appliedGuardrails.maximumEditDistanceRegression, 0);
+  assert.equal(tolerantResult.status, "promote");
+  assert.equal(strictResult.status, "reject");
+  assert.equal(strictResult.appliedGuardrails.editDistanceMargin, 0);
 });
 
 test("强制术语回退是一票否决，即使 QA、人工、成本和延迟都变好", () => {
@@ -397,7 +400,7 @@ test("强制术语回退是一票否决，即使 QA、人工、成本和延迟�
   assert.match(result.reportZh, /强制术语不得回退/);
 });
 
-test("硬错误增加是一票否决，成本和延迟超限也分别阻止晋升", () => {
+test("硬错误超过噪声容差是一票否决，成本和延迟超限也分别阻止晋升", () => {
   const championSamples = Array.from({ length: 5 }, (_, index) => sample(index, {
     qaScore: 90,
     humanEditDistance: 0.1,
@@ -406,7 +409,7 @@ test("硬错误增加是一票否决，成本和延迟超限也分别阻止晋�
     latencyMs: 100
   }));
   const challengerSamples = Array.from({ length: 5 }, (_, index) => sample(index, {
-    hardErrorCount: index === 0 ? 1 : 0,
+    hardErrorCount: index < 2 ? 1 : 0,
     qaScore: 95,
     humanEditDistance: 0.05,
     humanAccepted: true,
@@ -425,7 +428,7 @@ test("硬错误增加是一票否决，成本和延迟超限也分别阻止晋�
   assert.equal(result.gates.find((item) => item.id === "latency").status, "failed");
 });
 
-test("成本未知时默认保持严格不足，但 requireCost=false 可跳过成本覆盖和门禁", () => {
+test("成本未知时跳过成本门禁而不是阻断；requireCost=false 时完全不检查", () => {
   const championSamples = Array.from({ length: 5 }, (_, index) => sample(index, {
     qaScore: 90,
     humanEditDistance: 0.1,
@@ -448,14 +451,13 @@ test("成本未知时默认保持严格不足，但 requireCost=false 可跳过�
   };
 
   const strict = evaluateSkillPromotion(input);
-  assert.equal(strict.status, "insufficient");
-  assert.ok(strict.insufficientReasons.some((reason) => reason.includes("成本")));
+  assert.equal(strict.status, "promote");
+  const costGate = strict.gates.find((item) => item.id === "cost");
+  assert.equal(costGate.passed, true);
+  assert.match(costGate.detail, /跳过/);
 
   const relaxed = evaluateSkillPromotion({ ...input, guardrails: { requireCost: false } });
   assert.equal(relaxed.status, "promote");
-  assert.equal(relaxed.promotable, true);
-  assert.equal(relaxed.championMetrics.cost.average, null);
-  assert.equal(relaxed.challengerMetrics.cost.average, null);
   assert.equal(relaxed.gates.some((item) => item.id === "cost"), false);
   assert.equal(relaxed.insufficientReasons.some((reason) => reason.includes("成本")), false);
 });
@@ -479,7 +481,8 @@ test("评测集不一致或关键指标覆盖不足时不作晋升判断", () =>
   assert.equal(result.status, "insufficient");
   assert.ok(result.insufficientReasons.some((reason) => reason.includes("同一组评测样本")));
   assert.ok(result.insufficientReasons.some((reason) => reason.includes("人工编辑距离")));
-  assert.ok(result.insufficientReasons.some((reason) => reason.includes("成本")));
+  assert.equal(result.gates.find((item) => item.id === "sample_coverage").passed, false);
+  assert.equal(result.promotable, false);
 });
 
 test("晋升评测拒绝跨项目或跨语种混用", () => {

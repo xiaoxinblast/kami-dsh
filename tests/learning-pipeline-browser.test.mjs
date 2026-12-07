@@ -164,6 +164,9 @@ test("学习中心是项目级五步晋升流水线，界面不出现范围选�
     assert.equal(await page.locator("#learningError").isVisible(), false, `读取学习中心不应报错：${await page.locator("#learningErrorMessage").textContent()}`);
     assert.equal(await page.locator("#learningContentType").count(), 0, "不再有语体下拉");
     assert.equal(await page.locator("#learningDomain").count(), 0, "不再有领域下拉");
+    assert.deepEqual(errors, [], `页面不应抛异常：${errors.join(" | ")}`);
+    // 学习数据是异步加载的：等 chips 真正渲染后再断言，避免把请求时序当成界面回归。
+    await page.waitForSelector("#learningPipelineChips .learning-chip");
     const chipsText = await page.locator("#learningPipelineChips").innerText();
     assert.match(chipsText, /条轨迹（\d+ 条人工采纳）/u, "chips 要写清多少条轨迹、其中多少条人工采纳");
     await shot("learning-overview");

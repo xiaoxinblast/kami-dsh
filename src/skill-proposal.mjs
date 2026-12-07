@@ -19,7 +19,7 @@ import { isDeepStrictEqual } from "node:util";
  * （selectSkillHoldout），这里与它保持一致。人工采纳会重写 date_updated，
  * 所以回填过的轨迹天然排在前面。
  */
-export function selectProposalTrajectories(trajectories = [], limit = 40, reserveHoldout = true) {
+export function selectProposalTrajectories(trajectories = [], limit = 40, reserveHoldout = true, { contentType = "" } = {}) {
   const seen = new Set();
   const usable = trajectories
     .filter((item) => ["completed", "review"].includes(item.status)
@@ -31,8 +31,78 @@ export function selectProposalTrajectories(trajectories = [], limit = 40, reserv
       seen.add(key);
       return true;
     });
+  // 候选策略仍带语体倾向：优先用与触发 scope 同语体的终稿训练，避免拿 UI 样本
+  // 学出对白规则。目标语体样本不足 10 条时退回项目全部轨迹，让候选仍能生成，
+  // 评测阶段会用 trainingBuckets 判断样本是否匹配。
+  const requested = String(contentType || "").trim().toLowerCase();
+  const specific = requested && !["general", "auto", "all", "any", "*"].includes(requested) ? requested : "";
+  const scoped = specific ? usable.filter((item) => String(item.contentType || "general").toLowerCase() === specific) : usable;
+  const pool = scoped.length >= Math.min(10, usable.length) && scoped.length ? scoped : usable;
   // 优先留下 20 条独立评测材料；少量人工终稿仍可手动生成候选，后续补齐评测。
-  return usable.slice(0, reserveHoldout ? Math.min(limit, Math.max(Math.min(10, usable.length), usable.length - 20)) : limit);
+  return pool.slice(0, reserveHoldout ? Math.min(limit, Math.max(Math.min(10, pool.length), pool.length - 20)) : limit);
+}
+
+/** 训练样本覆盖的语体桶，写进候选 metadata 供评测阶段做匹配检查。 */
+function trainingBucketCounts(items = []) {
+  const counts = {};
+  for (const item of items) {
+    const bucket = String(item.contentType || item.content_type || "general") || "general";
+    counts[bucket] = (counts[bucket] || 0) + 1;
+  }
+  return counts;
+}
+
+const FIRST_PROPOSAL_MAX_RULES = 2;
+const PLACEHOLDER_RULES = new Set(["可执行规则", "整体执行指导", "示例规则", "待补充", "规则", "rule", "instruction", "placeholder"]);
+
+/** 提示词示例文字被模型照抄时不能当成真实规则。 */
+function isPlaceholderRule(value) {
+  const text = String(value || "").trim().replace(/[（(][^)）]*[)）]/gu, "").trim().toLowerCase();
+  return !text || PLACEHOLDER_RULES.has(text) || /^(?:可执行|示例|待补充).{0,4}$/u.test(text);
+}
+
+/** 补丁是否真的会改变运行时行为：只保留运行时实际消费的字段。 */
+function strategyPatchHasEffect(patch, champion) {
+  const current = champion.strategy || {};
+  const currentRules = current.prompting?.additionalRules || current.additionalRules || [];
+  const currentInstruction = current.prompting?.additionalInstruction || current.instruction || "";
+  const nextRules = patch.prompting?.additionalRules;
+  if (Array.isArray(nextRules) && JSON.stringify(nextRules) !== JSON.stringify(currentRules)) return true;
+  const nextInstruction = patch.prompting?.additionalInstruction;
+  if (typeof nextInstruction === "string" && nextInstruction.trim() && nextInstruction.trim() !== String(currentInstruction).trim()) return true;
+  for (const key of ["translationMemory", "qaCases"]) {
+    const next = patch.retrieval?.[key]?.limit;
+    if (next !== undefined && Number(next) !== Number(current.retrieval?.[key]?.limit)) return true;
+  }
+  return patch.qa?.minimumScore !== undefined && Number(patch.qa.minimumScore) !== Number(current.qa?.minimumScore);
+}
+
+/** 去掉示例/重复规则并限制首次提议的规则条数；返回新的补丁与新增警告。 */
+function normalizeProposalPatch(patch, { first = false } = {}) {
+  const warnings = [];
+  const next = { ...patch };
+  if (next.prompting) {
+    const prompting = { ...next.prompting };
+    if (typeof prompting.additionalInstruction === "string" && isPlaceholderRule(prompting.additionalInstruction)) {
+      warnings.push({ path: "prompting.additionalInstruction", reason: "指令是提示词示例占位符，已丢弃" });
+      delete prompting.additionalInstruction;
+    }
+    if (Array.isArray(prompting.additionalRules)) {
+      const filtered = prompting.additionalRules.filter((rule) => {
+        if (isPlaceholderRule(rule)) { warnings.push({ path: "prompting.additionalRules", reason: "规则是提示词示例占位符，已丢弃" }); return false; }
+        return true;
+      });
+      const unique = [...new Set(filtered)];
+      if (unique.length !== filtered.length) warnings.push({ path: "prompting.additionalRules", reason: "重复规则已去重" });
+      const limited = first ? unique.slice(0, FIRST_PROPOSAL_MAX_RULES) : unique;
+      if (limited.length !== unique.length) warnings.push({ path: "prompting.additionalRules", reason: `首次候选最多 ${FIRST_PROPOSAL_MAX_RULES} 条规则，已截断` });
+      if (limited.length) prompting.additionalRules = limited;
+      else delete prompting.additionalRules;
+    }
+    if (Object.keys(prompting).length) next.prompting = prompting;
+    else delete next.prompting;
+  }
+  return { patch: next, warnings };
 }
 
 // Keep the rule order stable. A revision can insert, remove or replace one rule.
@@ -52,13 +122,14 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
   const previous = revision?.candidate;
   const historicalIds = new Set(previous?.evidenceIds || []);
   const training = previous ? trajectories.filter((item) => historicalIds.has(item.id)) : trajectories;
-  const selected = selectProposalTrajectories(training, 40, !previous);
+  const selected = selectProposalTrajectories(training, 40, !previous, { contentType: scope.contentType });
   const usable = loadSelected ? await loadSelected(selected) : selected;
   if (!usable.length) {
     const error = new Error("当前范围还没有人工采纳的终稿：先回填审校结果或在质检里人工采纳，机器稿不能作为生成候选技能的依据");
     error.statusCode = 409;
     throw error;
   }
+  const trainingBuckets = { ...(previous?.metadata?.trainingBuckets || {}), ...trainingBucketCounts(usable) };
   const trainingEvidenceIds = previous ? previous.evidenceIds || [] : collectTrainingEvidenceIds(usable);
   const trainingSources = previous
     ? [...new Set([...(previous.metadata?.trainingSources || []), ...training.map((item) => item.source).filter(Boolean)])]
@@ -75,15 +146,17 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
   const proposed = await proposeTranslationSkillWithModel({ ...scope, champion: { id: champion.id, name: champion.name, version: champion.version, strategy: champion.strategy }, trajectories: examples, evaluationFeedback });
   // 模型返回的策略补丁是不可信输入：白名单校验、数值夹紧、长度截断与注入特征拦截。
   const sanitized = sanitizeStrategyPatch(proposed.strategyPatch);
-  if (!Object.keys(sanitized.patch).length) {
-    const error = new Error("模型返回的策略补丁未通过白名单校验，已拒绝生成候选");
+  const normalized = normalizeProposalPatch(sanitized.patch, { first: !previous });
+  const proposalWarnings = [...sanitized.warnings, ...normalized.warnings];
+  if (!Object.keys(normalized.patch).length || (!previous && !strategyPatchHasEffect(normalized.patch, champion))) {
+    const error = new Error("模型返回的补丁没有产生运行时行为差异（只有示例、占位符或无效规则），已拒绝生成候选");
     error.statusCode = 409;
     throw error;
   }
   if (previous) {
-    const rules = sanitized.patch.prompting?.additionalRules;
+    const rules = normalized.patch.prompting?.additionalRules;
     const existing = champion.strategy?.prompting?.additionalRules || champion.strategy?.additionalRules || [];
-    if (sanitized.warnings.length || Object.keys(sanitized.patch).length !== 1 || Object.keys(sanitized.patch.prompting || {}).length !== 1
+    if (proposalWarnings.length || Object.keys(normalized.patch).length !== 1 || Object.keys(normalized.patch.prompting || {}).length !== 1
       || !isSingleRuleChange(existing, rules) || new Set(rules).size !== rules.length) {
       throw new Error("策略修订须基于生效版本，只增删或修改一条规则，并保留其他规则的顺序");
     }
@@ -98,9 +171,6 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
     strategy: champion.strategy || {},
     metadata: previous ? {} : champion.metadata || {}
   };
-  const sanitizationMetadata = sanitized.warnings.length
-    ? { sanitization: { warnings: sanitized.warnings, sanitizedAt: new Date().toISOString() } }
-    : {};
   const lineage = previous?.metadata?.evaluationRevision;
   const lastRevision = lineage?.championId === champion.id ? lineage : null;
   const evaluationRevision = previous && {
@@ -116,8 +186,8 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
     name: proposed.name,
     description: proposed.reason,
     changeReason: proposed.reason,
-    strategy: sanitized.patch,
-    metadata: { generatedBy: getProviderConfig().model, trainingSources, ...(evaluationRevision ? { evaluationRevision } : {}), ...sanitizationMetadata }
+    strategy: normalized.patch,
+    metadata: { generatedBy: getProviderConfig().model, trainingSources, trainingBuckets, trainingContentType: String(scope.contentType || ""), ...(evaluationRevision ? { evaluationRevision } : {}), ...(proposalWarnings.length ? { sanitization: { warnings: proposalWarnings, sanitizedAt: new Date().toISOString() } } : {}) }
   });
   if (previous) {
     if (isDeepStrictEqual(merged.strategy, previous.strategy)) throw new Error("修订稿与失败候选的策略相同，已跳过重复评测");
@@ -167,8 +237,10 @@ export async function proposeChallengerFromGateReview({ scope, champion, review 
   });
   // 模型返回的策略补丁是不可信输入：白名单校验、数值夹紧、长度截断与注入特征拦截。
   const sanitized = sanitizeStrategyPatch(proposed.strategyPatch);
-  if (!Object.keys(sanitized.patch).length) {
-    const error = new Error("模型返回的策略补丁未通过白名单校验，已拒绝生成候选");
+  const normalized = normalizeProposalPatch(sanitized.patch, { first: true });
+  const proposalWarnings = [...sanitized.warnings, ...normalized.warnings];
+  if (!Object.keys(normalized.patch).length || !strategyPatchHasEffect(normalized.patch, champion)) {
+    const error = new Error("模型返回的补丁没有产生运行时行为差异（只有示例、占位符或无效规则），已拒绝生成候选");
     error.statusCode = 409;
     throw error;
   }
@@ -189,11 +261,11 @@ export async function proposeChallengerFromGateReview({ scope, champion, review 
     name: proposed.name,
     description: proposed.reason,
     changeReason: proposed.reason,
-    strategy: sanitized.patch,
+    strategy: normalized.patch,
     metadata: {
       generatedBy: getProviderConfig().model,
       gateReview: { runId: String(runId || ""), patterns: (review?.patterns || []).map((pattern) => pattern.label).slice(0, 20) },
-      ...sanitizationMetadata
+      ...(proposalWarnings.length ? { sanitization: { warnings: proposalWarnings, sanitizedAt: new Date().toISOString() } } : sanitizationMetadata)
     }
   });
   return saveTranslationSkill({

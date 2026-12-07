@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { writeFile, mkdir } from "node:fs/promises";
 import { createWorkspaceFiles, workspaceRoot } from "./workspace-files.mjs";
 import { configureRuntime, runtimeOptions, withRuntimeCall } from "../src/runtime-context.mjs";
+import { clearKamiModelRoute, readKamiModelRoute, saveKamiModelRoute } from "../src/model-route-store.mjs";
 import { SqliteStore } from "../src/sqlite-store.mjs";
 
 const HUMAN_ACTION = /\/feedback\/accept$|\/import-review$|\/term-import\/commit$|\/assets-import\/commit$|\/(?:activate|rollback|approve|accept|apply)$|\/qa\/resolve$/;
@@ -31,6 +32,21 @@ export async function createWorkbench({ dataDirectory, modelAdapter, notifyAtten
   catch (error) { store.close(); throw error; }
   let closed = false;
   const files = createWorkspaceFiles({ dataDirectory, invoke, review: (args, context) => withRuntimeCall(context, () => application.importBatchReview(args)) });
+  // Kami 任务模型：有独立选择时用它，否则跟随当前 DSH 会话模型。
+  async function modelState(context) {
+    if (!modelAdapter?.describe) throw new Error("DSH 模型服务不可用");
+    return withRuntimeCall({ dataDirectory }, async () => {
+      const kami = readKamiModelRoute();
+      const sessionRoute = context.sessionModelRoute || context.modelRoute;
+      const effectiveRoute = kami || sessionRoute;
+      const effective = await modelAdapter.describe(effectiveRoute, context.signal);
+      const shape = (value) => value && { provider: value.provider, model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}), maxTokens: value.maxTokens, source: value.source };
+      const same = (left, right) => Boolean(left && right) && left.provider === right.provider && left.model === right.model
+        && (left.reasoningEffort || "") === (right.reasoningEffort || "");
+      const session = same(sessionRoute, effectiveRoute) ? shape(effective) : sessionRoute ? shape(await modelAdapter.describe(sessionRoute, context.signal).catch(() => null)) : null;
+      return { ...shape(effective), routeSource: kami ? "kami" : "session", kami, session };
+    });
+  }
   async function invoke(operation, context = {}) {
     if (closed) throw new Error("Workbench is stopped");
     const method = operation.method || "GET";
@@ -112,16 +128,37 @@ export async function createWorkbench({ dataDirectory, modelAdapter, notifyAtten
         }
         return { cleared: scope, settings: getLogSettings() };
       }
-      if (operation.action === "model") {
+      if (operation.action === "model") return modelState(context);
+      if (operation.action === "model-route") {
+        if (!context.human) throw new Error("Kami 任务模型需要由用户在工作台设置");
         if (!modelAdapter?.describe) throw new Error("DSH 模型服务不可用");
-        return withRuntimeCall({ dataDirectory }, () => modelAdapter.describe(context.modelRoute, context.signal));
+        await withRuntimeCall({ dataDirectory }, async () => {
+          if (!operation.route) { clearKamiModelRoute(); return; }
+          const provider = typeof operation.route.provider === "string" ? operation.route.provider.trim() : "";
+          const model = typeof operation.route.model === "string" ? operation.route.model.trim() : "";
+          if (!provider || !model) throw new Error("请选择提供商和模型");
+          const effort = typeof operation.route.reasoningEffort === "string" ? operation.route.reasoningEffort.trim() : "";
+          const selection = { provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
+          // 先在 DSH 里解析一次；模型已被移除或参数不支持时不要保存成无效路由。
+          await modelAdapter.describe(selection, context.signal);
+          saveKamiModelRoute(selection);
+        });
+        return modelState(context);
       }
       if (operation.action === "workspace") return files.workspace({ ...operation, action: operation.actionType || "status" }, context);
       if (operation.action === "file") return this.importFile(operation, context);
       if (operation.action === "review-final") return files.linkReview(operation, context);
       if (operation.action === "export") {
         const value = await invoke({ path: "/api/batch/export", method: "POST", body: operation }, context);
-        return files.saveExport(value, value.filename, context, operation.outputPath);
+        const run = operation.batchId ? await withRuntimeCall({ workspaceSnapshot: null }, () => application.getBatchRunForWorkspace(operation.batchId)) : null;
+        const protectedPaths = [run?.runnerOptions?.workspaceSnapshot?.source?.path].filter(Boolean);
+        try {
+          return await files.saveExport(value, value.filename, context, operation.outputPath, { conflict: operation.conflict, protectedPaths });
+        } catch (error) {
+          // 同名冲突不当作导出失败：页面据此询问覆盖或自动改名，Agent 侧只报告冲突。
+          if (["EEXIST", "EPROTECTED"].includes(error.code)) return { conflict: { path: error.path, protected: error.code === "EPROTECTED", reason: error.code === "EPROTECTED" ? error.message : "" } };
+          throw error;
+        }
       }
       return invoke(operation, context);
     },
@@ -138,7 +175,10 @@ export async function createWorkbench({ dataDirectory, modelAdapter, notifyAtten
       const directory = join(dataDirectory, "exports");
       await mkdir(directory, { recursive: true });
       const path = join(directory, filename.replace(/[^\p{L}\p{N}_.-]/gu, "_"));
-      await writeFile(path, Buffer.from(value.base64, "base64"));
+      await writeFile(path, Buffer.from(value.base64, "base64"), { flag: "wx" }).catch((error) => {
+        if (error.code === "EEXIST") error.message = `导出文件已存在，请更换导出路径：${path}`;
+        throw error;
+      });
       return { path };
     },
     async close() {

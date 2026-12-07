@@ -15,7 +15,7 @@ import { runtimeOptions, withRuntimeCall } from "./runtime-context.mjs";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { evaluateSkillPromotion } from "./learning-engine.mjs";
+import { DEFAULT_MIN_EVALUATION_SAMPLES, evaluateSkillPromotion } from "./learning-engine.mjs";
 import { runPairedSkillBenchmarks } from "./learning-benchmark.mjs";
 import { benchmarkSnapshotFingerprint, evaluationProfileForContentType } from "./evaluation-policy.mjs";
 import { compareBenchmarkStructure, extraBreaksBesideMarker, summarizeStructure } from "./benchmark-structure.mjs";
@@ -124,7 +124,7 @@ function publicJob(job) {
  * @param onChanged  每次状态或进度变化后回调（收到的是 publicJob）。用于把评测
  *   同步给任务中心 / 通知中心：评测以前只在学习中心自己那一栏可见，跑完也没人通知。
  */
-export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jobsDirectory, deps, concurrency = 5, kind = "skill-evaluation", guardrails = {}, automaticRetryLimit = 0, onCompleted = null, onChanged = null, now = () => new Date().toISOString() } = {}) {
+export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jobsDirectory, deps, concurrency = 5, kind = "skill-evaluation", guardrails = {}, automaticRetryLimit = 0, onCompleted = null, onChanged = null, onFailed = null, now = () => new Date().toISOString() } = {}) {
   if (typeof benchmark !== "function") throw new TypeError("benchmark 必须是函数");
   for (const name of ["getSkill", "getCurrentChampion", "validatePromotionState", "saveEvaluation", "updateSkillMetrics", "buildUiReport"]) {
     if (typeof deps?.[name] !== "function") throw new TypeError(`evaluation job deps 缺少 ${name}`);
@@ -268,6 +268,11 @@ export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jo
     job.updatedAt = job.finishedAt;
     const written = chainPersist(job);
     notifyChanged(job);
+    // 失败也要唤醒自动学习状态机：否则状态会永远停在「评测中」直到下一次无关事件。
+    if (typeof onFailed === "function") {
+      try { onFailed(publicJob(job)); }
+      catch (error) { console.warn("[Kami] 评测失败回调异常（不影响评测状态）", error?.message || error); }
+    }
     return written;
   }
 
@@ -410,16 +415,23 @@ export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jo
     }, new Map()).entries()].map(([reason, count]) => ({ reason, count }));
 
     const repetitions = Math.max(1, Math.trunc(Number(job.evaluationProfile?.repetitions) || 1));
-    const evaluationGuardrails = { ...guardrails, requireCost: job.requireCost === true };
+    const requestedCases = job.requestedCaseIds.length;
+    const completedCases = Object.keys(job.caseSamples).length;
+    // 允许最多 10% 的成对样本执行失败：一组失败不再废掉整轮评测，
+    // 但完成率低于 90% 或剩余样本不足时仍只给「证据不足」。
+    const allowedFailedCases = Math.max(1, Math.floor(requestedCases * 0.1));
+    const minimumCases = Math.max(DEFAULT_MIN_EVALUATION_SAMPLES, requestedCases - allowedFailedCases);
+    const trainingBuckets = job.challengerVariant?.metadata?.trainingBuckets || liveCandidate?.metadata?.trainingBuckets || null;
+    const evaluationGuardrails = { ...guardrails, requireCost: job.requireCost === true, minimumCases };
     const result = evaluateSkillPromotion({
       scope: job.scope,
       champion: { id: job.championId, scope: job.scope, samples: championSamples },
       challenger: { id: job.challengerId, scope: job.scope, samples: challengerSamples },
-      // Every paired case must complete for a real conclusion; a single failed
-      // pair makes the whole run insufficient instead of pretending a zero.
-      minSamples: job.requestedCaseIds.length * repetitions,
+      minSamples: Math.min(championSamples.length, challengerSamples.length),
       minimumCoverage: 0.8,
-      guardrails: evaluationGuardrails
+      guardrails: evaluationGuardrails,
+      requestedCaseCount: requestedCases,
+      trainingBuckets
     });
     const repeatConclusions = Array.from({ length: repetitions }, (_, repetition) => {
       const championRepeat = championSamples.filter((sample) => Number(sample.repetition || 0) === repetition);
@@ -428,9 +440,11 @@ export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jo
         scope: job.scope,
         champion: { id: job.championId, scope: job.scope, samples: championRepeat },
         challenger: { id: job.challengerId, scope: job.scope, samples: challengerRepeat },
-        minSamples: job.requestedCaseIds.length,
+        minSamples: Math.min(championRepeat.length, challengerRepeat.length),
         minimumCoverage: 0.8,
-        guardrails: evaluationGuardrails
+        guardrails: evaluationGuardrails,
+        requestedCaseCount: requestedCases,
+        trainingBuckets
       });
       return {
         repetition: repetition + 1,
@@ -440,6 +454,9 @@ export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jo
       };
     });
     const report = deps.buildUiReport(result);
+    report.stats = result.stats || null;
+    report.verdict = result.verdict || "";
+    report.reasons = result.reasons || [];
     if (championSamples.some((item) => item.structure)) {
       const structure = { champion: summarizeStructure(championSamples), candidate: summarizeStructure(challengerSamples) };
       report.structure = structure;
@@ -491,7 +508,8 @@ export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jo
       policyVersion: job.evaluationProfile?.policyVersion || "legacy",
       mode: job.evaluationProfile?.mode || "legacy",
       repetitions,
-      sourceCaseCount: job.requestedCaseIds.length,
+      sourceCaseCount: requestedCases,
+      completedCases,
       completedDraws: championSamples.length,
       translationTemperature: job.evaluationProfile?.translationTemperature,
       qaTemperature: job.evaluationProfile?.qaTemperature,
@@ -509,25 +527,40 @@ export function createEvaluationJobRunner({ benchmark, createSnapshot = null, jo
     };
     const reproducibilityBasis = repetitions > 1
       ? `本次按 ${repetitions} 轮配对采样比较均值，并检查各轮结论是否一致`
-      : "本次使用低温度与固定 seed 的确定性回归模式";
+      : seedWarnings.length
+        ? "本次使用低温度单轮采样；DSH 未提供固定 seed，不声明确定性复现"
+        : "本次使用低温度与固定 seed 的确定性回归模式";
     const reuseBasis = job.reusedFromJobId
       ? `；输入未变化，本次复用任务 ${job.reusedFromJobId.slice(0, 8)} 已保存的真实输出，只按当前门禁重新判定`
       : "";
     report.evaluationBasis = `${report.evaluationBasis || ""}${report.evaluationBasis ? "；" : ""}${reproducibilityBasis}；术语、记忆、QA、风格、画像、模型和提示词版本已冻结为快照 ${String(job.snapshotFingerprint || "").slice(0, 12)}${reuseBasis}。`;
     if (unstable && !failures.length) {
       result.promotable = false;
-      result.status = "unstable";
+      result.status = "insufficient";
+      result.verdict = "inconclusive";
+      result.reasons = ["多轮配对采样或与近期评测结论不一致，不能把随机波动当作优劣"];
       report.promotable = false;
-      report.status = "unstable";
+      report.status = "insufficient";
+      report.verdict = "inconclusive";
+      report.reasons = result.reasons;
       report.conclusion = `结果不稳定，暂不形成晋升结论：${withinRunClasses.size > 1 ? "同一次评测的多轮配对采样得出了相反结论" : "相同冻结输入的近期评测结论互相矛盾"}。系统已禁止把这次随机波动当作「生效版本 / 候选版本」的真实优劣。`;
     }
     if (failures.length) {
-      report.promotable = false;
-      report.status = "insufficient";
+      const coverage = completedCases / Math.max(1, requestedCases);
       const breakdown = missingTranslations
         ? `其中 ${missingTranslations} 组是模型没有产出译文（不是候选翻译质量差），可以只重试这些失败样本。`
         : "";
-      report.conclusion = `评测未完成：${failures.length} 组「生效版本 / 候选版本」对照在翻译或独立 AIQA 阶段失败。${breakdown}失败样本不会按“零问题”计分，本次结果禁止晋升。`;
+      const failureNote = `${failures.length} 组样本执行失败（完成率 ${(coverage * 100).toFixed(1)}%）${breakdown}`;
+      if (coverage < 0.9 || result.status === "insufficient") {
+        report.promotable = false;
+        report.status = "insufficient";
+        report.verdict = "inconclusive";
+        report.reasons = [...(report.reasons || []), "评测样本覆盖不足"];
+        report.conclusion = `评测未完成：${failureNote}。失败样本不会按“零问题”计分，本次结果禁止晋升。`;
+        result.verdict = "inconclusive";
+      } else {
+        report.evaluationBasis = `${report.evaluationBasis}；${failureNote}；结论基于已完成样本。`;
+      }
     }
 
     // Revalidate after the potentially long benchmark: the champion may have

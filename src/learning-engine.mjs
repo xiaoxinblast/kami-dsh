@@ -6,11 +6,37 @@
  * can be used by HTTP services, background jobs, CLIs, and tests alike.
  */
 
-export const LEARNING_ENGINE_SCHEMA_VERSION = 1;
+import {
+  clusterBootstrapDelta,
+  groupPairedCases,
+  minimumDetectableEffect,
+  pairedBinaryTable,
+  pairedWinRate,
+  nonInferiority
+} from "./evaluation-stats.mjs";
+
+export const LEARNING_ENGINE_SCHEMA_VERSION = 2;
 export const DEFAULT_MIN_EVALUATION_SAMPLES = 20;
-// Small paired-sample fluctuations should not veto an otherwise better
-// challenger. Values are normalized 0..1, so 0.005 = 0.5 percentage points.
-export const DEFAULT_MAXIMUM_EDIT_DISTANCE_REGRESSION = 0.005;
+// 配对差值的置信区间整体越过 margin 才算回退；单点点估计的微小波动不再一票否决。
+// 编辑距离是 0..1 的归一化值，0.01 = 1 个百分点。
+export const DEFAULT_MAXIMUM_EDIT_DISTANCE_REGRESSION = 0.01;
+/** 预注册的配对非劣性判定参数：与评测 policy 版本一起固定，不随单次评测调整。 */
+export const DEFAULT_PAIRED_GUARDRAILS = Object.freeze({
+  qaScoreMargin: 2,
+  editDistanceMargin: DEFAULT_MAXIMUM_EDIT_DISTANCE_REGRESSION,
+  acceptanceMargin: 0.02,
+  hardErrorTolerance: 1,
+  mandatoryTermMargin: 0.005,
+  maximumCostRegression: 0.2,
+  maximumLatencyRegression: 0.25,
+  minimumQaGain: 0.5,
+  minimumEditDistanceGain: 0.005,
+  minimumAcceptanceGain: 0.01,
+  minimumWinRate: 0.6,
+  minimumCoverage: 0.8,
+  significance: 0.05,
+  bootstrapRepetitions: 10_000
+});
 
 const SCOPE_FIELDS = ["locale", "contentType", "domain", "project"];
 /**
@@ -159,12 +185,94 @@ export function learningSourceKey(source) {
 }
 
 export function isCompletedHumanFinal(item) {
+  // 只认人工采纳且带明确人工终稿的轨迹：旧数据里有 accepted=true 但没有
+  // finalTranslation 的路径（机器修订稿），它不能当训练依据，更不能当评测 gold。
   return item?.status === "completed" && item.humanDecision?.accepted === true
-    && Boolean(String(item.humanDecision.finalTranslation || item.finalTranslation || "").trim());
+    && Boolean(String(item.humanDecision.finalTranslation || "").trim());
 }
 
-/** Build a human-approved holdout that strictly excludes every training trajectory. */
-export function selectSkillHoldout(trajectories, { scope, candidate, trainingEvidenceIds = candidate?.evidenceIds || [], trainingSources = candidate?.metadata?.trainingSources || [], limit = 60 } = {}) {
+/** 学习资产是项目级身份，但候选策略仍有语体倾向；用标签做评测分桶。 */
+const SCOPE_LABEL_SPECIFIC = new Set(["general", "auto", "all", "any", "*"]);
+
+function learningBucket(item) {
+  const label = String(item?.contentType || item?.content_type || "general").trim() || "general";
+  return label;
+}
+
+function countBuckets(items = []) {
+  const counts = {};
+  for (const item of items) {
+    const bucket = learningBucket(item);
+    counts[bucket] = (counts[bucket] || 0) + 1;
+  }
+  return counts;
+}
+
+/** 候选训练时覆盖的语体桶；旧候选没有记录时返回空。 */
+function candidateTrainingBuckets(candidate) {
+  const buckets = candidate?.metadata?.trainingBuckets;
+  if (!buckets || typeof buckets !== "object") return {};
+  return Object.fromEntries(Object.entries(buckets).map(([bucket, count]) => [String(bucket), Math.max(0, Number(count) || 0)]).filter(([, count]) => count > 0));
+}
+
+/** 目标语体：只看候选训练时实际覆盖的语体桶；没有训练记录的旧候选保持旧行为。 */
+function requestedEvaluationBuckets(candidate) {
+  const training = candidateTrainingBuckets(candidate);
+  const specific = Object.entries(training).filter(([bucket]) => !SCOPE_LABEL_SPECIFIC.has(bucket)).sort((left, right) => right[1] - left[1]);
+  if (!specific.length) return null;
+  const total = Object.values(training).reduce((sum, count) => sum + count, 0);
+  const [main, count] = specific[0];
+  // 主桶占多数时才把评测收窄到它；混合训练仍按分桶配额全量评估，避免只测少数派。
+  return total && count / total >= 0.6 ? new Set([main]) : null;
+}
+
+function stratifiedByBucket(items, buckets, limit) {
+  if (!buckets?.size || !limit) return items.slice(0, limit);
+  const grouped = new Map();
+  for (const item of items) {
+    const bucket = learningBucket(item);
+    if (!grouped.has(bucket)) grouped.set(bucket, []);
+    grouped.get(bucket).push(item);
+  }
+  const selected = [];
+  const used = new Set();
+  // 先按桶轮转，保证每个目标桶都有代表；轮转完再按原顺序补足。
+  let progressed = true;
+  while (selected.length < limit && progressed) {
+    progressed = false;
+    for (const bucket of buckets) {
+      const queue = grouped.get(bucket);
+      if (!queue?.length) continue;
+      const item = queue.shift();
+      if (!item || used.has(item.id)) continue;
+      used.add(item.id);
+      selected.push(item);
+      progressed = true;
+      if (selected.length >= limit) break;
+    }
+  }
+  for (const item of items) {
+    if (selected.length >= limit) break;
+    if (used.has(item.id)) continue;
+    selected.push(item);
+    used.add(item.id);
+  }
+  return selected;
+}
+
+/**
+ * Build a human-approved holdout that strictly excludes every training trajectory.
+ * 先按候选的目标语体收窄，再按训练桶比例分层，避免「训练 dialogue、评测 ui」
+ * 这种时间片错配；返回缺口信息，让自动链路能说清缺哪种语体的终稿。
+ */
+export function selectSkillHoldoutReport(trajectories, {
+  scope,
+  candidate,
+  trainingEvidenceIds = candidate?.evidenceIds || [],
+  trainingSources = candidate?.metadata?.trainingSources || [],
+  limit = 60,
+  minimum = 0
+} = {}) {
   if (!Array.isArray(trajectories)) throw new TypeError("候选留出轨迹必须是数组");
   const normalizedScope = normalizeLearningScope(scope);
   const lineage = candidate?.metadata?.evaluationRevision;
@@ -173,7 +281,7 @@ export function selectSkillHoldout(trajectories, { scope, candidate, trainingEvi
   const excludedSources = new Set([...trainingSources, ...(revision?.excludedSources || []), ...trajectories.filter((item) => training.has(String(item?.id))).map((item) => item.source)].map(learningSourceKey).filter(Boolean));
   const seen = new Set();
   const maximum = Math.max(1, Math.trunc(finiteNumber(limit) ?? 60));
-  return trajectories.filter((item) => item
+  const eligible = trajectories.filter((item) => item
     && !training.has(String(item.id || ""))
     && scopesEqual(normalizedScope, item.scope || item)
     && isCompletedHumanFinal(item))
@@ -182,8 +290,39 @@ export function selectSkillHoldout(trajectories, { scope, candidate, trainingEvi
       if (excludedSources.has(key) || seen.has(key)) return false;
       seen.add(key);
       return true;
-    })
-    .slice(0, maximum);
+    });
+  const requested = requestedEvaluationBuckets(candidate);
+  const scoped = requested ? eligible.filter((item) => requested.has(learningBucket(item))) : eligible;
+  // 目标语体有样本时只用它们；不足也不混入其他语体，缺口交给调用方等待新终稿。
+  // 只有目标语体一条都没有时才退回全量，避免旧候选完全无法评测。
+  const pool = scoped.length ? scoped : eligible;
+  const selected = stratifiedByBucket(pool, requested, maximum);
+  const selectedBuckets = countBuckets(selected);
+  const eligibleBuckets = countBuckets(pool);
+  const minimumSize = Math.max(0, Math.trunc(Number(minimum) || 0));
+  const missing = Math.max(0, minimumSize - selected.length);
+  const missingByBucket = {};
+  if (requested) {
+    for (const bucket of requested) {
+      const wanted = Math.ceil(minimumSize / requested.size);
+      const have = selectedBuckets[bucket] || 0;
+      if (have < wanted) missingByBucket[bucket] = wanted - have;
+    }
+  }
+  return {
+    samples: selected,
+    buckets: selectedBuckets,
+    eligibleBuckets,
+    requestedBuckets: requested ? [...requested] : [],
+    trainingBuckets: candidateTrainingBuckets(candidate),
+    missing,
+    missingByBucket
+  };
+}
+
+/** 兼容旧调用：只返回样本数组。 */
+export function selectSkillHoldout(trajectories, options = {}) {
+  return selectSkillHoldoutReport(trajectories, options).samples;
 }
 
 /**
@@ -514,24 +653,83 @@ function sameCaseSet(championSamples, challengerSamples) {
   return championIds.every((id, index) => id === challengerIds[index]);
 }
 
+function bucketOf(sample) {
+  return String(sample?.scope?.contentType || sample?.contentType || "general");
+}
+
+function countValues(items, keyOf) {
+  const counts = {};
+  for (const item of items) {
+    const key = keyOf(item);
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
+
+/** 评测样本的语体是否覆盖候选训练语体；候选没有训练记录时跳过。 */
+function evaluateTrainingConsistency(championSamples, challengerSamples, trainingBuckets = null) {
+  const samples = [...(Array.isArray(championSamples) ? championSamples : []), ...(Array.isArray(challengerSamples) ? challengerSamples : [])];
+  const sampleBuckets = countValues(samples, bucketOf);
+  const total = samples.length;
+  const sampleMain = Object.entries(sampleBuckets).sort((left, right) => right[1] - left[1])[0]?.[0] || "general";
+  const training = Object.entries(trainingBuckets || {})
+    .map(([bucket, count]) => [String(bucket), Number(count) || 0])
+    .filter(([, count]) => count > 0)
+    .sort((left, right) => right[1] - left[1]);
+  if (!training.length) {
+    return { checked: false, passed: true, sampleBuckets, trainingBuckets: {}, sampleMain, trainingMain: "", detail: "候选未记录训练语体，跳过一致性检查" };
+  }
+  const trainingTotal = training.reduce((sum, [, count]) => sum + count, 0);
+  const [trainingMain, trainingMainCount] = training[0];
+  // 训练覆盖的是通用/混合语体时，项目级评测是合理的，不做收窄检查。
+  if (["general", "auto", "all", "any", "*"].includes(trainingMain.toLowerCase()) || trainingMainCount / Math.max(1, trainingTotal) < 0.6) {
+    return { checked: false, passed: true, sampleBuckets, trainingBuckets: Object.fromEntries(training), sampleMain, trainingMain, detail: "训练覆盖通用或混合语体，按项目级评测" };
+  }
+  const share = (sampleBuckets[trainingMain] || 0) / Math.max(1, total);
+  const passed = sampleMain.toLowerCase() === trainingMain.toLowerCase() && share >= 0.5;
+  return {
+    checked: true,
+    passed,
+    sampleBuckets,
+    trainingBuckets: Object.fromEntries(training),
+    sampleMain,
+    trainingMain,
+    detail: passed
+      ? `样本主桶 ${sampleMain} 与训练主桶 ${trainingMain} 一致（${(share * 100).toFixed(1)}%）`
+      : `样本主桶 ${sampleMain || "未知"}，训练主桶 ${trainingMain}；评测样本与候选训练语体不一致，本次评测不能作为晋升依据`
+  };
+}
+
+function finiteDelta(value) {
+  return Number.isFinite(value) ? value : null;
+}
+
 export function buildChinesePromotionReport(result) {
   const conclusion = result.status === "promote"
     ? "建议晋升候选版本"
-    : result.status === "insufficient"
-      ? "证据不足，暂不晋升"
-      : "门禁未通过，拒绝晋升";
+    : result.status === "reject"
+      ? "配对统计与硬门禁未通过，拒绝晋升"
+      : result.status === "inconsistent"
+        ? "评测样本与候选训练语体不一致，本次评测无效"
+        : "证据不足或未观察到实质收益，暂不晋升";
   const champion = result.championMetrics;
   const challenger = result.challengerMetrics;
+  const stats = result.stats || {};
   const lines = [
     `结论：${conclusion}`,
+    `统计判定：${result.verdict || result.status}${result.reasons?.length ? `（${result.reasons.join("；")}）` : ""}`,
     `范围：${result.scope.locale} × ${result.scope.contentType} × ${result.scope.domain} × ${result.scope.project}`,
-    `样本：生效版本 ${champion.sampleSize} 条；候选版本 ${challenger.sampleSize} 条；最低 ${champion.minimumSampleSize} 条。`,
+    `样本：生效版本 ${champion.sampleSize} 条；候选版本 ${challenger.sampleSize} 条；配对 ${stats.cases ?? "—"} 组；最低 ${champion.minimumSampleSize} 条。`,
     `强制术语正确率：${percent(champion.mandatoryTermAccuracy)} → ${percent(challenger.mandatoryTermAccuracy)}`,
     `硬错误：${fixed(champion.hardErrorCount, 0)} → ${fixed(challenger.hardErrorCount, 0)}；无硬错误率 ${percent(champion.hardErrorFreeRate)} → ${percent(challenger.hardErrorFreeRate)}`,
     `QA 平均分：${fixed(champion.qaScore, 1)} → ${fixed(challenger.qaScore, 1)}`,
     `人工编辑距离：${percent(champion.humanEditDistance)} → ${percent(challenger.humanEditDistance)}；接受率 ${percent(champion.humanAcceptanceRate)} → ${percent(challenger.humanAcceptanceRate)}`,
     `平均成本：${fixed(champion.cost.average, 4)} → ${fixed(challenger.cost.average, 4)}；平均延迟 ${fixed(champion.latencyMs.average, 0)}ms → ${fixed(challenger.latencyMs.average, 0)}ms。`
   ];
+  if (stats.editDistance) lines.push(`编辑距离配对差（候选−生效）：${fixed(stats.editDistance.observed, 4)}，95% CI [${fixed(stats.editDistance.low, 4)}, ${fixed(stats.editDistance.high, 4)}]`);
+  if (stats.qaScore) lines.push(`QA 配对差：${fixed(stats.qaScore.observed, 2)}，95% CI [${fixed(stats.qaScore.low, 2)}, ${fixed(stats.qaScore.high, 2)}]`);
+  if (stats.winRate) lines.push(`编辑距离胜率：候选 ${stats.winRate.challengerWins} / 生效 ${stats.winRate.championWins}（平局 ${stats.winRate.ties}；McNemar p=${fixed(stats.winRate.pValue, 4)}）`);
+  if (stats.hardErrors) lines.push(`硬错误不一致对：仅生效 ${stats.hardErrors.championOnly} / 仅候选 ${stats.hardErrors.challengerOnly}（McNemar p=${fixed(stats.hardErrors.pValue, 4)}）`);
   if (result.insufficientReasons?.length) lines.push(`证据缺口：${result.insufficientReasons.join("；")}。`);
   if (result.gates?.length) {
     lines.push("门禁：", ...result.gates.map((item) => `${item.passed ? "通过" : "未通过"}｜${item.label}：${item.detail}`));
@@ -540,10 +738,14 @@ export function buildChinesePromotionReport(result) {
 }
 
 /**
- * Compare a champion and challenger on the same benchmark and decide promotion.
- * Hard terminology/error regressions are absolute vetoes. Quality uses
- * explicit non-inferiority guardrails so tiny paired-sample fluctuations do
- * not overrule a material gain; cost and latency use their own tolerances.
+ * 比较同一批人工留出样本上的 champion / challenger，并用预注册的配对统计做判定。
+ *
+ * 与旧版的区别：
+ *   - 连续指标比较配对差值的 95% CI，而不是点估计；
+ *   - 「不得变差」是非劣性判断（margin 预注册），不是 challenger >= champion；
+ *   - 硬错误/术语等确定性 veto 保留，但只有超过噪声容差才阻断；
+ *   - 没有实质收益或证据不足时返回 insufficient，而不是被判成 reject；
+ *   - 评测样本语体与候选训练语体不一致时返回 inconsistent，本次评测无效。
  */
 export function evaluateSkillPromotion({
   scope,
@@ -551,53 +753,147 @@ export function evaluateSkillPromotion({
   challenger,
   minSamples = DEFAULT_MIN_EVALUATION_SAMPLES,
   minimumCoverage = 0.8,
-  guardrails = {}
+  guardrails = {},
+  requestedCaseCount = null,
+  trainingBuckets = null
 } = {}) {
   const normalizedScope = normalizeLearningScope(scope);
   if (!isPlainObject(champion) || !Array.isArray(champion.samples)) throw new TypeError("champion.samples 必须是数组");
   if (!isPlainObject(challenger) || !Array.isArray(challenger.samples)) throw new TypeError("challenger.samples 必须是数组");
   assertExactLearningScope(normalizedScope, champion.scope ?? champion.skill?.scope, "生效版本 ");
   assertExactLearningScope(normalizedScope, challenger.scope ?? challenger.skill?.scope, "候选版本 ");
-  const championMetrics = calculateSkillEvaluationMetrics(champion.samples, { scope: normalizedScope, minSamples });
-  const challengerMetrics = calculateSkillEvaluationMetrics(challenger.samples, { scope: normalizedScope, minSamples });
-  const requiredCoverage = clamp(finiteNumber(minimumCoverage) ?? 0.8, 0, 1);
+  const minimumSamples = Math.max(1, Math.trunc(finiteNumber(minSamples) ?? DEFAULT_MIN_EVALUATION_SAMPLES));
+  const limits = { ...DEFAULT_PAIRED_GUARDRAILS, ...(isPlainObject(guardrails) ? guardrails : {}) };
+  // 兼容旧调用方使用的键名：maximumEditDistanceRegression 语义等同 editDistanceMargin。
+  if (Number.isFinite(Number(guardrails.maximumEditDistanceRegression))) limits.editDistanceMargin = Math.max(0, Number(guardrails.maximumEditDistanceRegression));
+  const requiredCoverage = Math.max(0, Math.min(1, Number(minimumCoverage) || limits.minimumCoverage));
   const requireCost = guardrails.requireCost !== false;
-  const maximumEditDistanceRegression = Math.max(0,
-    finiteNumber(guardrails.maximumEditDistanceRegression) ?? DEFAULT_MAXIMUM_EDIT_DISTANCE_REGRESSION);
-  const maximumCostRegression = Math.max(0, finiteNumber(guardrails.maximumCostRegression) ?? 0.2);
-  const maximumLatencyRegression = Math.max(0, finiteNumber(guardrails.maximumLatencyRegression) ?? 0.25);
-  const minimumQaGain = Math.max(0, finiteNumber(guardrails.minimumQaGain) ?? 0.5);
-  const minimumEditDistanceGain = Math.max(0, finiteNumber(guardrails.minimumEditDistanceGain) ?? 0.005);
-  const minimumAcceptanceGain = Math.max(0, finiteNumber(guardrails.minimumAcceptanceGain) ?? 0.01);
-  const minimumEfficiencyGain = Math.max(0, finiteNumber(guardrails.minimumEfficiencyGain) ?? 0.1);
-  const insufficientReasons = [];
-  if (championMetrics.status === "insufficient") insufficientReasons.push(`Champion ${championMetrics.insufficientReason}`);
-  if (challengerMetrics.status === "insufficient") insufficientReasons.push(`Challenger ${challengerMetrics.insufficientReason}`);
-  if (!sameCaseSet(champion.samples, challenger.samples)) insufficientReasons.push("双方未使用同一组评测样本");
-  const requiredMetricCoverage = [
-    ["mandatoryTerms", "强制术语"], ["hardErrors", "硬错误"], ["qaScore", "QA 分"],
-    ["humanEditDistance", "人工编辑距离"], ["humanAcceptance", "人工接受率"],
-    ["latency", "延迟"]
-  ];
-  if (requireCost) requiredMetricCoverage.push(["cost", "成本"]);
-  for (const [key, label] of requiredMetricCoverage) {
-    if (championMetrics.coverage[key] < requiredCoverage || challengerMetrics.coverage[key] < requiredCoverage) {
-      insufficientReasons.push(`${label}数据覆盖率低于 ${percent(requiredCoverage)}`);
-    }
-  }
+  const championMetrics = calculateSkillEvaluationMetrics(champion.samples, { scope: normalizedScope, minSamples: minimumSamples });
+  const challengerMetrics = calculateSkillEvaluationMetrics(challenger.samples, { scope: normalizedScope, minSamples: minimumSamples });
 
+  const cases = groupPairedCases(champion.samples, challenger.samples);
+  const repetitions = Math.max(1, Math.trunc(Number(guardrails.bootstrapRepetitions) || DEFAULT_PAIRED_GUARDRAILS.bootstrapRepetitions));
+  const statistics = {
+    editDistance: clusterBootstrapDelta(cases, (sample) => sample.humanEditDistance, { repetitions }),
+    qaScore: clusterBootstrapDelta(cases, (sample) => sample.qaScore, { repetitions }),
+    humanAcceptance: clusterBootstrapDelta(cases, (sample) => (typeof sample.humanAccepted === "boolean" ? (sample.humanAccepted ? 1 : 0) : null), { repetitions }),
+    cost: clusterBootstrapDelta(cases, (sample) => sample.cost ?? sample.costUsd, { repetitions }),
+    latency: clusterBootstrapDelta(cases, (sample) => sample.latencyMs, { repetitions }),
+    winRate: pairedWinRate(cases, (sample) => sample.humanEditDistance),
+    hardErrors: pairedBinaryTable(cases, (sample) => Number(sample.hardErrorCount) > 0)
+  };
   const deltas = {
     mandatoryTermAccuracy: metricDelta(championMetrics.mandatoryTermAccuracy, challengerMetrics.mandatoryTermAccuracy),
     hardErrorCount: metricDelta(championMetrics.hardErrorCount, challengerMetrics.hardErrorCount),
-    hardErrorsPerSample: metricDelta(championMetrics.hardErrorsPerSample, challengerMetrics.hardErrorsPerSample),
-    hardErrorFreeRate: metricDelta(championMetrics.hardErrorFreeRate, challengerMetrics.hardErrorFreeRate),
-    qaScore: metricDelta(championMetrics.qaScore, challengerMetrics.qaScore),
-    humanEditDistance: metricDelta(championMetrics.humanEditDistance, challengerMetrics.humanEditDistance),
-    humanAcceptanceRate: metricDelta(championMetrics.humanAcceptanceRate, challengerMetrics.humanAcceptanceRate),
+    qaScore: statisticObserved(statistics.qaScore),
+    humanEditDistance: statisticObserved(statistics.editDistance),
+    humanAcceptanceRate: statisticObserved(statistics.humanAcceptance),
     averageCost: metricDelta(championMetrics.cost.average, challengerMetrics.cost.average),
     averageLatencyMs: metricDelta(championMetrics.latencyMs.average, challengerMetrics.latencyMs.average)
   };
+  const insufficientReasons = [];
+  const gates = [];
+  const metricCoverage = (key) => Math.min(championMetrics.coverage?.[key] ?? 0, challengerMetrics.coverage?.[key] ?? 0);
 
+  const minimumCases = Math.max(1, Math.trunc(Number(limits.minimumCases) || Math.min(minimumSamples, 10)));
+  const minimumCaseCoverage = Math.max(0, Math.min(1, Number(limits.minimumCaseCoverage) || 0.9));
+  if (!sameCaseSet(champion.samples, challenger.samples)) insufficientReasons.push("双方未使用同一组评测样本");
+  if (cases.length < minimumCases) insufficientReasons.push(`可配对的样本组只有 ${cases.length}，少于 ${minimumCases} 组`);
+  if (championMetrics.sampleSize < minimumSamples || challengerMetrics.sampleSize < minimumSamples) insufficientReasons.push(`样本少于门槛 ${minimumSamples} 条`);
+  if (Number.isFinite(Number(requestedCaseCount)) && Number(requestedCaseCount) > 0) {
+    const ratio = cases.length / Number(requestedCaseCount);
+    if (ratio < minimumCaseCoverage) insufficientReasons.push(`评测只完成 ${cases.length}/${Number(requestedCaseCount)} 组（${(ratio * 100).toFixed(1)}%），低于 ${(minimumCaseCoverage * 100).toFixed(1)}%`);
+  }
+  for (const [key, label] of [["qaScore", "QA 分"], ["humanEditDistance", "人工编辑距离"], ["hardErrors", "硬错误"]]) {
+    if (metricCoverage(key) < requiredCoverage) insufficientReasons.push(`${label}数据覆盖率低于 ${percent(requiredCoverage)}`);
+  }
+  const editMde = minimumDetectableEffect(statistics.editDistance?.standardError);
+  const qaMde = minimumDetectableEffect(statistics.qaScore?.standardError);
+  gates.push(gate("sample_coverage", "样本量与配对覆盖足以形成结论", "data", insufficientReasons.length === 0,
+    insufficientReasons.length
+      ? insufficientReasons.join("；")
+      : `${cases.length} 组配对、${championMetrics.sampleSize + challengerMetrics.sampleSize} 条样本；可检测编辑距离差约 ${percent(editMde)}、QA 差约 ${fixed(qaMde, 2)} 分`));
+
+  const consistency = evaluateTrainingConsistency(champion.samples, challenger.samples, trainingBuckets);
+  gates.push(gate("scope_consistency", "评测语体与候选训练语体一致", "data", consistency.passed, consistency.detail));
+
+  const termApplicable = championMetrics.requiredTermTotal > 0 || challengerMetrics.requiredTermTotal > 0;
+  const termPassed = !termApplicable || (
+    championMetrics.mandatoryTermAccuracy !== null
+    && challengerMetrics.mandatoryTermAccuracy !== null
+    && challengerMetrics.mandatoryTermAccuracy >= championMetrics.mandatoryTermAccuracy - Number(limits.mandatoryTermMargin)
+  );
+  gates.push(gate("mandatory_terms", "强制术语不得回退", "hard", termPassed,
+    termApplicable ? `${percent(championMetrics.mandatoryTermAccuracy)} → ${percent(challengerMetrics.mandatoryTermAccuracy)}；容差 ${(limits.mandatoryTermMargin * 100).toFixed(1)} 个百分点` : "本评测集无强制术语，按不适用处理"));
+
+  const hardIncrease = (challengerMetrics.hardErrorCount ?? 0) - (championMetrics.hardErrorCount ?? 0);
+  const hardSignificant = statistics.hardErrors.discordant >= 2
+    && statistics.hardErrors.pValue < limits.significance
+    && statistics.hardErrors.challengerOnly > statistics.hardErrors.championOnly;
+  const hardPassed = hardIncrease <= Number(limits.hardErrorTolerance) && !hardSignificant;
+  gates.push(gate("hard_errors", "硬错误不得显著增加", "hard", hardPassed,
+    `${championMetrics.hardErrorCount} → ${challengerMetrics.hardErrorCount}（容差 +${limits.hardErrorTolerance}；McNemar p=${fixed(statistics.hardErrors.pValue, 4)}）`));
+
+  const qaGuard = nonInferiority(statistics.qaScore, { margin: Number(limits.qaScoreMargin), higherIsBetter: true });
+  gates.push(gate("qa_score", "QA 分不劣于生效版本", "quality", qaGuard.passed, qaGuard.detail));
+
+  const editGuard = nonInferiority(statistics.editDistance, { margin: Number(limits.editDistanceMargin), higherIsBetter: false });
+  gates.push(gate("human_edit", "人工编辑距离回退在允许范围内", "quality", editGuard.passed, editGuard.detail));
+
+  const acceptanceCoverage = metricCoverage("humanAcceptance");
+  const acceptanceGuard = acceptanceCoverage < requiredCoverage
+    ? { passed: true, detail: `人工接受率覆盖率 ${percent(acceptanceCoverage)} 低于 ${percent(requiredCoverage)}，本项跳过` }
+    : nonInferiority(statistics.humanAcceptance, { margin: Number(limits.acceptanceMargin), higherIsBetter: true });
+  gates.push(gate("human_acceptance", "人工接受率不劣于生效版本", "quality", acceptanceGuard.passed, acceptanceGuard.detail));
+
+  if (requireCost) {
+    const costRegression = ratioRegression(championMetrics.cost.average, challengerMetrics.cost.average);
+    const costPassed = costRegression !== null ? costRegression <= Number(limits.maximumCostRegression) : true;
+    gates.push(gate("cost", "成本回退在允许范围内", "efficiency", costPassed,
+      costRegression === null ? "成本数据缺失，本项跳过" : `变化 ${costRegression === Infinity ? "无限" : percent(costRegression)}，上限 ${percent(limits.maximumCostRegression)}`));
+  }
+  const latencyRegression = ratioRegression(championMetrics.latencyMs.average, challengerMetrics.latencyMs.average);
+  const latencyPassed = latencyRegression !== null ? latencyRegression <= Number(limits.maximumLatencyRegression) : true;
+  gates.push(gate("latency", "延迟回退在允许范围内", "efficiency", latencyPassed,
+    latencyRegression === null ? "延迟数据缺失，本项跳过" : `变化 ${percent(latencyRegression)}，上限 ${percent(limits.maximumLatencyRegression)}`));
+
+  const materialGains = {
+    // 编辑距离胜率显著为正：不看均值被少数极端样本拉动。
+    winRate: statistics.winRate.winRate !== null
+      && statistics.winRate.winRate >= Number(limits.minimumWinRate)
+      && statistics.winRate.pValue < limits.significance,
+    editDistance: statistics.editDistance !== null && statistics.editDistance.high < -Number(limits.minimumEditDistanceGain),
+    qaScore: statistics.qaScore !== null && statistics.qaScore.low > Number(limits.minimumQaGain),
+    humanAcceptance: statistics.humanAcceptance !== null && statistics.humanAcceptance.low > Number(limits.minimumAcceptanceGain),
+    // 成本/延迟只作守卫：省 token 不是翻译质量收益，不能单独成为晋升理由。
+    cost: false,
+    latency: false
+  };
+  const allowedGainKeys = Array.isArray(guardrails.materialGainMetrics) && guardrails.materialGainMetrics.length
+    ? guardrails.materialGainMetrics.filter((key) => Object.hasOwn(materialGains, key))
+    : Object.keys(materialGains);
+  const achieved = allowedGainKeys.filter((key) => materialGains[key]);
+  const materialImprovement = achieved.length > 0;
+  const restricted = allowedGainKeys.length < Object.keys(materialGains).length;
+  gates.push(gate("material_gain", "至少有一项实质收益", "promotion", materialImprovement,
+    materialImprovement
+      ? `配对证据达到最小改进幅度（${achieved.join("、")}）`
+      : `配对区间仍包含持平，尚无晋升价值${restricted ? `（本次只认可 ${allowedGainKeys.join("、")}）` : ""}`));
+
+  const requiredGatesPassed = gates.every((item) => item.passed || item.type === "promotion");
+  let status = "insufficient";
+  if (!gates.find((item) => item.id === "sample_coverage").passed) status = "insufficient";
+  else if (!gates.find((item) => item.id === "scope_consistency").passed) status = "inconsistent";
+  else if (!requiredGatesPassed) status = "reject";
+  else if (gates.find((item) => item.id === "material_gain").passed) status = "promote";
+  const verdict = status === "reject" ? "reject" : status === "inconsistent" ? "inconsistent" : status === "promote" ? "promote" : "inconclusive";
+  const reasons = status === "promote"
+    ? achieved
+    : status === "reject"
+      ? gates.filter((item) => !item.passed && item.type !== "data" && item.type !== "promotion").map((item) => item.label)
+      : status === "inconsistent"
+        ? ["评测样本与训练语体不一致"]
+        : insufficientReasons.length ? insufficientReasons.slice(0, 3) : ["没有显著收益，也无法排除噪声"];
   const result = {
     schemaVersion: LEARNING_ENGINE_SCHEMA_VERSION,
     scope: cloneJson(normalizedScope),
@@ -607,92 +903,24 @@ export function evaluateSkillPromotion({
     championMetrics,
     challengerMetrics,
     deltas,
-    gates: [],
-    appliedGuardrails: {
-      requireCost,
-      maximumEditDistanceRegression,
-      maximumCostRegression,
-      maximumLatencyRegression,
-      minimumQaGain,
-      minimumEditDistanceGain,
-      minimumAcceptanceGain,
-      minimumEfficiencyGain
-    },
+    stats: { ...statistics, cases: cases.length, repetitions, editMde, qaMde },
+    gates,
+    appliedGuardrails: { ...limits, requireCost, minimumSamples, requiredCoverage },
     insufficientReasons,
-    status: "insufficient",
-    promotable: false,
+    materialGains,
+    verdict,
+    reasons,
+    status,
+    promotable: status === "promote",
     reportZh: ""
   };
-
-  if (insufficientReasons.length) {
-    result.reportZh = buildChinesePromotionReport(result);
-    return result;
-  }
-
-  const termApplicable = championMetrics.requiredTermTotal > 0 || challengerMetrics.requiredTermTotal > 0;
-  const termPassed = !termApplicable || (
-    championMetrics.mandatoryTermAccuracy !== null &&
-    challengerMetrics.mandatoryTermAccuracy !== null &&
-    challengerMetrics.mandatoryTermAccuracy >= championMetrics.mandatoryTermAccuracy
-  );
-  result.gates.push(gate("mandatory_terms", "强制术语不得回退", "hard", termPassed,
-    termApplicable ? `${percent(championMetrics.mandatoryTermAccuracy)} → ${percent(challengerMetrics.mandatoryTermAccuracy)}` : "本评测集无强制术语，按不适用处理"));
-  result.gates.push(gate("hard_errors", "硬错误不得增加", "hard",
-    challengerMetrics.hardErrorCount <= championMetrics.hardErrorCount,
-    `${championMetrics.hardErrorCount} → ${challengerMetrics.hardErrorCount}`));
-  result.gates.push(gate("qa_score", "QA 分不得下降", "quality",
-    challengerMetrics.qaScore >= championMetrics.qaScore,
-    `${fixed(championMetrics.qaScore, 1)} → ${fixed(challengerMetrics.qaScore, 1)}`));
-  result.gates.push(gate("human_edit", "人工编辑距离回退在允许范围内", "quality",
-    deltas.humanEditDistance !== null && deltas.humanEditDistance <= maximumEditDistanceRegression,
-    `${percent(championMetrics.humanEditDistance)} → ${percent(challengerMetrics.humanEditDistance)}；变化 ${percentagePointDelta(deltas.humanEditDistance)}，上限 +${(maximumEditDistanceRegression * 100).toFixed(1)} 个百分点`));
-  result.gates.push(gate("human_acceptance", "人工接受率不得下降", "quality",
-    challengerMetrics.humanAcceptanceRate >= championMetrics.humanAcceptanceRate,
-    `${percent(championMetrics.humanAcceptanceRate)} → ${percent(challengerMetrics.humanAcceptanceRate)}`));
-
-  const costRegression = ratioRegression(championMetrics.cost.average, challengerMetrics.cost.average);
-  const latencyRegression = ratioRegression(championMetrics.latencyMs.average, challengerMetrics.latencyMs.average);
-  if (requireCost) {
-    result.gates.push(gate("cost", "成本回退在允许范围内", "efficiency",
-      costRegression !== null && costRegression <= maximumCostRegression,
-      `变化 ${costRegression === Infinity ? "无限" : percent(costRegression)}，上限 ${percent(maximumCostRegression)}`));
-  }
-  result.gates.push(gate("latency", "延迟回退在允许范围内", "efficiency",
-    latencyRegression !== null && latencyRegression <= maximumLatencyRegression,
-    `变化 ${latencyRegression === Infinity ? "无限" : percent(latencyRegression)}，上限 ${percent(maximumLatencyRegression)}`));
-
-  const materialGains = {
-    mandatoryTerms: deltas.mandatoryTermAccuracy !== null && deltas.mandatoryTermAccuracy > 0,
-    hardErrors: deltas.hardErrorCount !== null && deltas.hardErrorCount < 0,
-    qaScore: deltas.qaScore !== null && deltas.qaScore >= minimumQaGain,
-    humanEditDistance: deltas.humanEditDistance !== null && deltas.humanEditDistance <= -minimumEditDistanceGain,
-    humanAcceptance: deltas.humanAcceptanceRate !== null && deltas.humanAcceptanceRate >= minimumAcceptanceGain,
-    cost: costRegression !== null && costRegression <= -minimumEfficiencyGain,
-    latency: latencyRegression !== null && latencyRegression <= -minimumEfficiencyGain
-  };
-  // Some evaluations must not let a metric justify promotion even though that
-  // metric still guards against regression. Style-profile评测 is the case that
-  // needs this: AIQA reads the style profile, so letting a new style profile
-  // win on QA score would be self-scoring. Restricting the whitelist keeps the
-  // qa_score gate as a guard while forcing the gain to come from elsewhere.
-  const allowedGainKeys = Array.isArray(guardrails.materialGainMetrics) && guardrails.materialGainMetrics.length
-    ? guardrails.materialGainMetrics.filter((key) => Object.hasOwn(materialGains, key))
-    : Object.keys(materialGains);
-  const achieved = allowedGainKeys.filter((key) => materialGains[key]);
-  const materialImprovement = achieved.length > 0;
-  const restricted = allowedGainKeys.length < Object.keys(materialGains).length;
-  result.materialGains = materialGains;
-  result.gates.push(gate("material_gain", "至少有一项实质收益", "promotion", materialImprovement,
-    materialImprovement
-      ? `质量或效率达到最小改进幅度（${achieved.join("、")}）`
-      : `与生效版本持平，尚无晋升价值${restricted ? `（本次只认可 ${allowedGainKeys.join("、")}）` : ""}`));
-
-  result.promotable = result.gates.every((item) => item.passed);
-  result.status = result.promotable ? "promote" : "reject";
   result.reportZh = buildChinesePromotionReport(result);
   return result;
 }
 
+function statisticObserved(interval) {
+  return interval ? interval.observed : null;
+}
 function trajectoryStage(value = {}) {
   return {
     qaScore: numericField(value, ["qaScore"], { minimum: 0, maximum: 100 }),

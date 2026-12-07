@@ -163,6 +163,23 @@ async function safeParent(root, path) {
   return destination;
 }
 
+/** 同名文件自动改名：对白.mqxliff → 对白 (1).mqxliff */
+function renamedExportPath(path, index) {
+  const name = basename(path), dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name, extension = dot > 0 ? name.slice(dot) : "";
+  return join(dirname(path), `${stem} (${index})${extension}`);
+}
+
+/** 覆盖导出会写掉的路径；配置、编译产物、已关联原件与本批次原文都不允许覆盖。 */
+function protectedExportPath(state, path, extra = []) {
+  const target = relativePath(path);
+  if (target === CONFIG || target.startsWith(".kami/")) return " Kami 工作区配置或编译文件";
+  const resources = new Set(Object.values(fields).flatMap((field) => state.config[field] || []));
+  if (resources.has(target)) return "已关联的原件（术语 / TM / 风格指南 / 参考资料）";
+  if ((extra || []).filter(Boolean).map((item) => relativePath(item)).includes(target)) return "本批次的原文或原文件";
+  return "";
+}
+
 export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
   const writes = new Map();
   const compiler = createResourceLibraryCompiler(dataDirectory);
@@ -515,22 +532,53 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
     resources.source = { path: source.path, filename: source.filename, hash: source.hash, size: source.size };
     return invoke({ method: "POST", path: "/api/batch/prepare", body: { filename: args.filename || source.filename, projectId: state.config.projectId, locale: "zh-CN", useAiStructure: args.useAiStructure, columnMapping: args.columnMapping } }, { ...context, fileInput: source.bytes, workspaceSnapshot: resources, originalFile });
   }
-  async function saveExport(value, filename, context, outputPath) {
+  async function saveExport(value, filename, context, outputPath, options = {}) {
     if (!value?.base64) throw new Error("Export did not return a file");
     const state = await bound(context);
     const path = relativePath(outputPath || join(state.config.outputDirectory, basename(filename || value.filename || "translation.bin")));
+    const conflict = ["overwrite", "rename"].includes(options.conflict) ? options.conflict : "";
     context.signal?.throwIfAborted();
     const target = await writeTarget(state.workspace, path, context);
     const destination = await safeParent(state.workspace, path);
+    const blocked = protectedExportPath(state, path, options.protectedPaths);
+    if (blocked) throw Object.assign(new Error(`不能覆盖${blocked}：${path}`), { code: "EPROTECTED", path });
+    if (conflict === "overwrite" && context.human !== true) throw new Error("覆盖已有文件需要由用户在工作台确认");
     // The DSH FS currently exposes text-only writes; binary export uses exclusive creation
     // after resolving the destination through the same DSH service and checking containment.
     if (resolve(context.fs.processPath(target)) !== destination) throw new Error("输出文件服务路径不匹配");
-    const file = await open(destination, "wx").catch((error) => {
-      if (error.code === "EEXIST") error.message = `输出文件已存在，请更换导出路径：${path}`;
-      throw error;
-    });
-    try { await file.writeFile(Buffer.from(value.base64, "base64")); } finally { await file.close(); }
-    return { path: destination, relativePath: path, filename: basename(path), bytes: (await stat(destination)).size };
+    const bytes = Buffer.from(value.base64, "base64");
+    const write = async (file) => { try { await file.writeFile(bytes); } finally { await file.close(); } };
+    let savedPath = path, savedDestination = destination, renamed = false, overwritten = false;
+    if (conflict === "overwrite") {
+      const info = await stat(destination).catch(() => null);
+      if (info && !info.isFile()) throw new Error(`导出目标不是普通文件，不能覆盖：${path}`);
+      if (info && !inside(state.workspace, await realpath(destination))) throw new Error(`导出目标的链接指向工作区外：${path}`);
+      await write(await open(destination, "w"));
+      overwritten = Boolean(info);
+    } else if (conflict === "rename") {
+      let file = null;
+      for (let index = 0; !file; index += 1) {
+        if (index > 999) throw new Error(`无法为导出文件生成可用名称，请更换导出路径：${path}`);
+        const candidate = index === 0 ? path : relativePath(renamedExportPath(path, index));
+        const candidateBlocked = protectedExportPath(state, candidate, options.protectedPaths);
+        if (candidateBlocked) throw Object.assign(new Error(`不能覆盖${candidateBlocked}：${candidate}`), { code: "EPROTECTED", path: candidate });
+        const candidateDestination = resolve(dirname(destination), basename(candidate));
+        if (!inside(state.workspace, candidateDestination)) throw new Error("输出路径超出工作区");
+        try {
+          file = await open(candidateDestination, "wx");
+          savedPath = candidate; savedDestination = candidateDestination; renamed = index > 0;
+        }
+        catch (error) { if (error.code !== "EEXIST") throw error; }
+      }
+      await write(file);
+    } else {
+      const file = await open(destination, "wx").catch((error) => {
+        if (error.code === "EEXIST") { error.message = `输出文件已存在，请更换导出路径：${path}`; error.path = path; }
+        throw error;
+      });
+      await write(file);
+    }
+    return { path: savedDestination, relativePath: savedPath, filename: basename(savedPath), bytes: (await stat(savedDestination)).size, ...(renamed ? { renamed: true } : {}), ...(overwritten ? { overwritten: true } : {}) };
   }
   async function linkReview(args, context) {
     if (!context.human) throw new Error("请在工作台关联人工审校完成版，机器草稿不能自行确认为人工终稿");

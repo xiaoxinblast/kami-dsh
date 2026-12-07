@@ -4,7 +4,7 @@ import { createLearningAutomation } from "../src/learning-automation.mjs";
 import { selectSkillHoldout } from "../src/learning-engine.mjs";
 
 const scope = { locale: "zh-CN", project: "automation", contentType: "general", domain: "general" };
-const accepted = (id) => ({ ...scope, id, source: `原文${id}`, finalTranslation: `终稿${id}`, status: "completed", humanDecision: { accepted: true } });
+const accepted = (id) => ({ ...scope, id, source: `原文${id}`, finalTranslation: `终稿${id}`, status: "completed", humanDecision: { accepted: true, finalTranslation: `终稿${id}` } });
 
 test("相同原文的另一条轨迹不能冒充独立样本，同源留出样本只计一次", () => {
   const rows = [accepted("train"), { ...accepted("copy"), source: "原文train" }, accepted("valid"), { ...accepted("repeat"), source: "原文valid" }];
@@ -77,16 +77,24 @@ test("失败自动生成修订稿并复评，第三次不通过等待手动继�
 
 test("评测执行失败不会用于改写策略；修订失败重复触发不重复花费", async () => {
   const f = fixture(), runner = createLearningAutomation({ deps: f.deps });
-  const job = { jobId: "fail", challengerId: "v2", championId: "v1", status: "completed", progress: { failed: 1 }, result: { report: { status: "reject", promotable: false } } };
+  const job = { jobId: "fail", challengerId: "v2", championId: "v1", status: "failed", progress: { failed: 0 }, error: "评测接口失败" };
   f.state.jobs.push(job);
   let attempts = 0;
   f.deps.revise = async () => { attempts++; throw new Error("修订服务暂时不可用"); };
-  await runner.trigger(scope); assert.equal(attempts, 0);
-  job.progress.failed = 0;
-  await runner.trigger(scope); await runner.trigger(scope);
+  await runner.trigger(scope);
+  await runner.trigger(scope);
+  assert.equal(attempts, 0, "评测执行失败不得当成候选质量结论去改策略");
+  assert.equal(f.state.champion.metadata.learningAutomation.status, "blocked");
+  assert.equal(f.state.champion.metadata.learningAutomation.canContinue, true);
+  // 手动继续：清掉失败任务重新评测；这里直接放一个可用的 reject 报告继续验证修订路径。
+  f.state.trajectories.push(...Array.from({ length: 20 }, (_, i) => accepted(`holdout-${i}`)));
+  Object.assign(job, { status: "completed", progress: { failed: 0 }, result: { report: { status: "reject", promotable: false, gates: [{ id: "qa_score", passed: false, label: "QA 分不劣于生效版本" }] } } });
+  await runner.trigger(scope);
   assert.equal(attempts, 1);
   assert.match(f.state.champion.metadata.learningAutomation.message, /修订服务/);
   assert.equal(f.state.champion.metadata.learningAutomation.canContinue, true);
+  await runner.trigger(scope);
+  assert.equal(attempts, 1, "同一次修订失败重复触发不重复花费");
   await runner.stop();
 });
 

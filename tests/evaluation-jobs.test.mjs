@@ -246,7 +246,8 @@ test("表达型 Skill 的重复采样结论相反时标记 unstable 并禁止晋
   const created = await runner.create({ scope, champion, challenger, trajectories, requireCost: false });
   const finalJob = await waitForTerminal(runner, created.jobId);
   assert.equal(finalJob.status, "completed");
-  assert.equal(finalJob.result.report.status, "unstable");
+  assert.equal(finalJob.result.report.status, "insufficient", "不稳定的结论降级为证据不足");
+  assert.equal(finalJob.result.report.verdict, "inconclusive");
   assert.equal(finalJob.result.report.promotable, false);
   assert.equal(finalJob.result.report.reproducibility.stable, false);
   assert.deepEqual(finalJob.result.report.reproducibility.repeatConclusions.map((item) => item.status), ["promote", "reject"]);

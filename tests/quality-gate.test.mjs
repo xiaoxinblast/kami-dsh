@@ -111,9 +111,11 @@ test("回归失败一票否决，缺回归集时不算通过", () => {
 });
 
 test("回归全绿且 Gold 达标时放行，缺 Gold 只警告", () => {
+  // 默认要求至少 20 条回归案例，避免单条案例绑架发版结论。
+  const cases = Array.from({ length: 20 }, (_, index) => ({ ...REGRESSION_CASE, id: `regression-${index + 1}` }));
   const regression = evaluateRegressionRun({
-    cases: [REGRESSION_CASE],
-    results: [{ id: "regression-1", translation: "본 이벤트는 일본 지역 한정입니다." }]
+    cases,
+    results: cases.map((item) => ({ id: item.id, translation: "본 이벤트는 일본 지역 한정입니다." }))
   });
   const gold = evaluateGoldRun({
     samples: [goldSample()],
@@ -134,6 +136,12 @@ test("回归全绿且 Gold 达标时放行，缺 Gold 只警告", () => {
 
   const strict = decideReleaseGate({ regression, gold: null, thresholds: { allowMissingGold: false } });
   assert.equal(strict.allowed, false);
+
+  // 只有一条回归案例时按默认门槛阻断发版，但原因要说清是案例太少。
+  const single = evaluateRegressionRun({ cases: [REGRESSION_CASE], results: [{ id: "regression-1", translation: "본 이벤트는 일본 지역 한정입니다." }] });
+  const tooSmall = decideReleaseGate({ regression: single, gold });
+  assert.equal(tooSmall.allowed, false);
+  assert.ok(tooSmall.blocking.some((item) => item.code === "regression_too_small"));
 });
 
 test("Gold 术语或事实退化会阻断发版", () => {
