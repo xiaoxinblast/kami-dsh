@@ -20,4 +20,12 @@
           - name: '@deepseek-ai/dsh-tool-fs-search'
             config:
               sampleOverCapGlobResults: false
+          # 与 DSH 标准会话对齐的通用工具：查资料、读 Office/PDF、记计划、澄清、交付展示。
+          - name: '@deepseek-ai/dsh-tool-office'
+          - name: '@deepseek-ai/dsh-tool-web'
+          - name: '@deepseek-ai/dsh-tool-todo'
+          - name: '@deepseek-ai/dsh-tool-present'
+          - name: '@deepseek-ai/dsh-tool-ask-user'
+          - name: '@deepseek-ai/dsh-tool-session-query'
+          - name: '@deepseek-ai/dsh-tool-str-replace-editor'
           - name: kami-dsh/agent
