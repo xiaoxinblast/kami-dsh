@@ -9049,11 +9049,16 @@ async function evaluateQaBatch(batchId, projectId = "") {
       name: String(item?.name || item?.path || "").trim(),
       hash: String(item?.hash || "").trim(),
       text: String(item?.text || ""),
+      summary: String(item?.summary || "").trim(),
       ...(item?.layout !== undefined ? { layout: Boolean(item.layout) } : {})
     })).filter((item) => item.path && item.hash);
-    if (!items.length) return json(res, 400, { error: "没有需要扫描的资料" });
-    const pending = await referenceCatalog.pending(projectId, items);
-    if (!pending.length) return json(res, 200, { skipped: items.length, total: 0 });
+    if (!items.length) return json(res, 400, { error: "没有需要保存的资料" });
+    // Agent 用标准工具读过原件并写好用途：直接保存，不再调模型，也不需要正文。
+    const described = items.filter((item) => item.summary);
+    if (described.length) await referenceCatalog.upsert(projectId, described);
+    // 只给了正文、没有用途的条目仍走后台模型扫描（兼容旧调用）。
+    const pending = await referenceCatalog.pending(projectId, items.filter((item) => !item.summary && item.text));
+    if (!pending.length) return json(res, 200, { saved: described.length, scanned: 0, skipped: items.length - described.length });
     const task = await createBackgroundTask({
       type: "reference_describe_workspace",
       title: `资料用途扫描 · ${pending.length} 份`,
@@ -9062,7 +9067,7 @@ async function evaluateQaBatch(batchId, projectId = "") {
       progress: { phase: "queued", message: "等待扫描", percent: 1, completed: 0, total: pending.length }
     });
     scanWorkspaceReferencesInBackground({ taskId: task.id, projectId, items: pending }).catch((error) => console.error("[Kami] 工作区资料扫描失败", error));
-    return json(res, 202, { backgroundTaskId: task.id, total: pending.length, skipped: items.length - pending.length });
+    return json(res, 202, { saved: described.length, backgroundTaskId: task.id, total: pending.length });
   }
   if (req.method === "GET" && url.pathname.startsWith("/api/references/") && url.pathname.endsWith("/plan")) {
     const id = decodeURIComponent(url.pathname.slice("/api/references/".length, -"/plan".length));

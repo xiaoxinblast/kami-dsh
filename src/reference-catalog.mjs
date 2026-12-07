@@ -54,6 +54,35 @@ export function createReferenceCatalog({ dataDirectory, describe, readText, layo
     });
   }
 
+  /**
+   * Agent 已用标准工具读过原件并给出用途时，直接落库。
+   * 这是资料目录的主路径：读取由 Agent 负责（read/bash/office 等），这里只负责保存。
+   */
+  async function upsert(projectId, items = []) {
+    const record = await load(projectId);
+    let saved = 0;
+    for (const item of items) {
+      const path = String(item?.path || "").trim();
+      const hash = String(item?.hash || "").trim();
+      const summary = String(item?.summary || "").trim();
+      if (!path || !hash || !summary) continue;
+      record.items[path] = {
+        path,
+        name: String(item.name || path),
+        hash,
+        summary,
+        layout: item.layout === true,
+        updatedAt: new Date().toISOString()
+      };
+      saved += 1;
+    }
+    if (saved) {
+      record.lastScan = { at: new Date().toISOString(), requested: items.length, scanned: saved, failed: 0, failures: [], by: "agent" };
+      await save(record);
+    }
+    return { saved };
+  }
+
   /** 扫描一组资料：并发 3，逐份生成一句话用途；单份失败只记录，不中断整批。 */
   async function scan(projectId, files = [], { onProgress = null, concurrency = 3 } = {}) {
     const record = await load(projectId);
@@ -95,5 +124,5 @@ export function createReferenceCatalog({ dataDirectory, describe, readText, layo
     return summary;
   }
 
-  return { entries, pending, scan, load };
+  return { entries, pending, scan, upsert, load };
 }

@@ -16,7 +16,7 @@ export function assertOperation({ method = "GET", path, body }, human = false) {
   if (!human && method !== "GET" && /^\/api\/batch\/run(?:\/|$)/u.test(url.pathname)
     && (Object.hasOwn(body?.runnerOptions || {}, "reviewFinal") || body?.segments?.some((segment) => segment.accepted || segment.result?.humanReview))) throw new Error("This operation requires a human action in the workbench");
   if (!human && method !== "GET" && (HUMAN_ACTION.test(url.pathname) || method === "DELETE")) throw new Error("This operation requires a human action in the workbench");
-  if (!human && method !== "GET" && !/^\/api\/(?:projects$|batch\/(?:prepare|run|export)(?:\/|$)|auto-qa$|translate$|classify$|match$|(?:term|tm|assets)-import\/preview$|style-profiles\/distill$|learning\/(?:skills\/generate|skills\/[^/]+\/evaluate|conflict-scan)$)/.test(url.pathname)) throw new Error("This operation requires a human action in the workbench");
+  if (!human && method !== "GET" && !/^\/api\/(?:projects$|batch\/(?:prepare|run|export)(?:\/|$)|auto-qa$|translate$|classify$|match$|(?:term|tm|assets)-import\/preview$|style-profiles\/distill$|references\/describe-workspace$|learning\/(?:skills\/generate|skills\/[^/]+\/evaluate|conflict-scan)$)/.test(url.pathname)) throw new Error("This operation requires a human action in the workbench");
   return url;
 }
 

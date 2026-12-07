@@ -2,10 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { localResourceInput, unsupportedResource } from "../src/local-resource-compiler.mjs";
-import { createReferenceCatalog } from "../src/reference-catalog.mjs";
-import { describeReferenceCatalogWithModel } from "../src/provider.mjs";
-import { hasLayoutCue } from "../src/line-layout.mjs";
-import { extractOfficeText } from "../src/office-text.mjs";
 import { extractXliffPairs } from "../src/xliff-document.mjs";
 import { readBatchOriginal } from "../src/batch-originals.mjs";
 import { matchReviewPairsToSegments } from "../src/external-review.mjs";
@@ -119,43 +115,6 @@ export async function referenceSource(root, path, context) {
   const entry = await checkedTarget(root, path, context), info = await context.fs.stat(entry.target, context.signal);
   if (info?.type !== "file") throw new Error(`不是普通文件：${entry.name}`);
   return { path: entry.name, filename: basename(entry.name), size: info.size, version: info.version };
-}
-
-/** 工作区参考资料正文（用途扫描用）：只取足够判断用途的节选。 */
-async function workspaceReferenceExcerpt(root, path) {
-  // 直接读本地文件：DSH 文件服务对中文/空格路径的解析在后台任务里不一定可用，
-  // 而这里只需要只读节选，root 已是 realpath 后的工作区根。
-  try {
-    const absolute = join(root, path);
-    const info = await stat(absolute);
-    if (/\.(?:txt|md|csv)$/iu.test(path)) return (await readFile(absolute)).toString("utf8");
-    if (/\.(?:docx|xlsx|pptx)$/iu.test(path)) return await extractOfficeText(path, await readFile(absolute), info.size);
-  } catch (error) {
-    console.error("[Kami] 资料节选读取失败", { path, error: String(error.message || error) });
-  }
-  return null;
-}
-
-/** 关联资料后补扫用途：正文由本侧读取，模型调用在 Host 侧后台执行。 */
-async function scanReferenceCatalog(root, projectId, sources, context) {
-  const items = [];
-  for (const source of sources) {
-    const text = await workspaceReferenceExcerpt(root, source.path);
-    if (!text || !String(text).trim()) continue;
-    items.push({ path: source.path, name: source.filename || source.path, hash: source.hash, text: String(text).slice(0, 6_000), layout: hasLayoutCue(text) });
-  }
-  if (!items.length) {
-    console.error("[Kami] 资料用途扫描跳过：没有读到任何正文", { total: sources.length });
-    return null;
-  }
-  // 直接在本进程调用模型：走工作台 HTTP 需要人工授权，后台补扫会被权限门拦掉。
-  const catalog = createReferenceCatalog({
-    dataDirectory,
-    describe: ({ name, kind, text }) => describeReferenceCatalogWithModel({ name, kind, text }),
-    readText: null,
-    layoutHint: null
-  });
-  return catalog.scan(projectId, items);
 }
 
 export async function readSource(root, path, context, maxBytes, metadataOnly = false, cache) {
@@ -481,7 +440,6 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
     resourceObservations(resourceContext);
     const config = configValue({ ...state.config, ...resources });
     let referenceCatalog = null;
-    const missingReferences = [];
     if (config.references.length) {
       try { referenceCatalog = JSON.parse(await readFile(join(dataDirectory, "runtime", "reference-catalog", `${config.projectId}.json`), "utf8")); }
       catch { referenceCatalog = null; }
@@ -514,7 +472,6 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
           const source = await referenceSource(state.workspace, path, context);
           const saved = referenceCatalog?.items?.[path];
           result.resources.push({ ...source, purpose, reader: "agent-native", ...(saved?.summary ? { summary: saved.summary } : {}), ...(saved ? { layout: saved.layout === true } : {}) });
-          if (!saved || saved.hash !== source.hash) missingReferences.push(source);
           continue;
         }
         const library = ["terms", "tm"].includes(purpose) ? libraryById.get(compilationGroup(compilationState, purpose, path).libraryId) : null;
@@ -530,10 +487,6 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
     result.terms = mergeLibraryEntries(result.terms, "terms");
     if (guides.size) result.guide = { id: `workspace:${result.id}`, name: "工作区风格指南", instruction: [...guides].map(([text, paths]) => `【${paths.join(" · ")}】\n${text}`).join("\n\n"), projectId: config.projectId, status: "active" };
     result.memories = mergeLibraryEntries(result.memories, "tm");
-    if (missingReferences.length) {
-      // 首次关联时后台补扫用途，不阻塞建批；下一批开始就能拿到「文件名 + 用途」。
-      scanReferenceCatalog(state.workspace, config.projectId, missingReferences, context).catch((error) => console.error("[Kami] 资料用途扫描失败", error));
-    }
     return result;
   }
   async function importFile(args, context) {
