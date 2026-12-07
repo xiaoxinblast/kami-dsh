@@ -648,7 +648,7 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review, reviewTm }
       const pairs = extractXliffPairs(source.bytes, source.filename || basename(path));
       files.push({ path, filename: source.filename || basename(path), hash: source.hash, pairs });
     }
-    return reviewTm({ projectId: state.config.projectId, locale: "zh-CN", libraryId: library.id, files, dryRun: args.dryRun !== false }, context);
+    return reviewTm({ projectId: state.config.projectId, locale: "zh-CN", libraryId: library.id, files, dryRun: args.dryRun !== false, assumeConfirmed: args.assumeConfirmed !== false }, context);
   }
   return { workspace, bound, snapshot, importFile, saveExport, linkReview, importReviewTm };
 }

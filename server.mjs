@@ -10283,13 +10283,13 @@ if (!runtimeOptions().embedded) server.listen(PORT, HOST, () => {
  * 对上项目学习轨迹的条目写成"人工采纳"。预演与正式导入共用同一套规划，
  * 不写库时只返回报告；文件合并/拆分、文件名不同不影响匹配。
  */
-async function importReviewTm({ projectId, locale = "zh-CN", files = [], libraryId = "", dryRun = true } = {}) {
+async function importReviewTm({ projectId, locale = "zh-CN", files = [], libraryId = "", dryRun = true, assumeConfirmed = false } = {}) {
   const id = String(projectId || "").trim();
   if (!id) throw Object.assign(new Error("导入审校终稿需要项目 ID"), { statusCode: 400 });
   const scope = learningScope({ locale, contentType: "general", domain: "general", project: id });
   const index = await listLearningSampleIndex(scope);
   const trajectories = await learningDetailsById(scope, index.map((row) => row.id));
-  const plan = planReviewTmImport({ files, trajectories });
+  const plan = planReviewTmImport({ files, trajectories, unlabeledAreConfirmed: assumeConfirmed === true });
   const libraries = await getResourceLibraries(id, { kind: "translation_memory" });
   const master = (libraryId ? libraries.find((item) => item.id === libraryId) : null)
     || libraries.find((item) => item.role === "master" && item.enabled !== false)

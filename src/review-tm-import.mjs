@@ -40,7 +40,7 @@ function trajectoryKey(trajectory) {
  * 规划一次导入：返回每条已确认审校条目的去向（自动匹配 / 歧义 / 未匹配）。
  * 未确认状态（machine / pretranslated / 空）默认跳过，不能当人工终稿。
  */
-export function planReviewTmImport({ files = [], trajectories = [], includeUnconfirmed = false } = {}) {
+export function planReviewTmImport({ files = [], trajectories = [], includeUnconfirmed = false, unlabeledAreConfirmed = false } = {}) {
   const byEntryKey = new Map();
   const bySource = new Map();
   for (const trajectory of Array.isArray(trajectories) ? trajectories : []) {
@@ -70,7 +70,13 @@ export function planReviewTmImport({ files = [], trajectories = [], includeUncon
       const target = text(pair?.target);
       if (!source || !target) continue;
       scanned += 1;
-      if (!includeUnconfirmed && !isConfirmedReviewStatus(pair?.status)) {
+      const status = text(pair?.status);
+      // 用户约定：进入主 TM 库的文件默认是人工审校稿，普通 XLIFF 没有 mq:status
+      // 时按人工确认处理；但明确标成机器稿/未确认的状态仍然跳过。
+      const confirmed = isConfirmedReviewStatus(status)
+        || (unlabeledAreConfirmed && !status)
+        || includeUnconfirmed;
+      if (!confirmed) {
         skippedUnconfirmed += 1;
         continue;
       }

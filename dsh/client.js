@@ -386,7 +386,11 @@ window.__ModuleLoader__.load({
       compileResources(selection, key = "compile-all-resources") {
         return this.perform(key, async (token) => {
           if (selection?.length === 0) throw new Error("请先选择资源文件");
-          const plan = await this.request({ action: "workspace", actionType: "compilations", localFirst: true, ...(selection === undefined ? {} : { selection }) }, token);
+          // 用户约定：进入主 TM 库的文件就是人工审校稿，编译即导入主 TM 并接回学习轨迹。
+          // 编译请求先发出（不等待），导入并行执行，最后合并结果。
+          const planPromise = this.request({ action: "workspace", actionType: "compilations", localFirst: true, ...(selection === undefined ? {} : { selection }) }, token);
+          const mainTmNote = await this.importMainTmForCompile(selection, token);
+          const plan = await planPromise;
           const groups = (plan.groups || []).map((group) => ({ ...group, files: group.files.filter((file) => file.status === "pending") })).filter((group) => group.files.length);
           const queued = groups.reduce((sum, group) => sum + group.files.length, 0);
           const ready = (plan.groups || []).flatMap((group) => group.files).filter((file) => file.status === "ready");
@@ -397,12 +401,34 @@ window.__ModuleLoader__.load({
           }
           token.view.operations[key].compilation = { queued, skipped, local, failures: plan.failures || [] }; this.emit();
           if (!queued && plan.failures?.length) throw new Error(plan.failures.map(item => `${item.path}：${item.error}`).join("\n"));
-          if (!queued && local) return "已完成本地编译";
-          if (!queued) return skipped ? "所选资源均已编译，无需重复" : "没有可提交的编译资源";
+          if (!queued && local) return ["已完成本地编译", mainTmNote].filter(Boolean).join("；");
+          if (!queued) return [skipped ? "所选资源均已编译，无需重复" : "没有可提交的编译资源", mainTmNote].filter(Boolean).join("；");
           if (!this.prompt) throw new Error("当前会话的 Agent 入口不可用");
           await this.prompt(this.sessionId, `请按每个库处理以下增量编译任务 ${JSON.stringify(groups)}。只编译列出的文件，保留未选中文件的已有编译内容。先使用 DSH 原生工具理解原文件的内容和排版，不要求用户调整原件或套用固定模板；再用脚本按识别结果全量提取，不得仅用样本代替全文。每个库只写一个更新 JSON 到该组 updatePath，格式为 {resources:[{path,hash,terms:[{ja,zh,note}]}]}；TM 的每个来源用 entries:[{source,target,context,file}]。风格指南用 {path,hash,format:"kami-guide-v1",complete:true,style_guide:"完整 Markdown 正文"}，按原顺序保留全部标题、规则、适用条件、例外、正反例和表格关系。逐页核对，记录承载规则的字体、颜色、删除线与图示信息；无法完整表达时报告待编译，不要提交摘要或标记完成。术语保留备注，TM 保留上下文和来源。排除表头、空行、memoQ 保护行，不改写原件。同原文的不同译法保留，不只按原文覆盖。然后以该组第一个来源 path、purpose、libraryId 调用 kami_file_import，传 compiledPath:updatePath；Host 会增量合并、去重到该库唯一的编译文件，保留未选中内容。不要给每个来源另建编译文件，也不要重新提交未变化的来源。只有 compilation.status=ready 才报告完成，并汇报各库条数、重复合并和读取失败结果。`, token.view.workspace);
-          return "已交给当前会话的 Agent";
+          return ["已交给当前会话的 Agent", mainTmNote].filter(Boolean).join("；");
         });
+      }
+      /** 编译主 TM 库的审校稿时自动导入主 TM：写入人工确认条目并匹配学习轨迹。 */
+      async importMainTmForCompile(selection, token) {
+        const libraries = this.workspace?.libraries || [];
+        const masterIds = new Set(libraries.filter((item) => item.kind === "translation_memory" && item.role === "master" && item.enabled !== false).map((item) => item.id));
+        if (!masterIds.size) return "";
+        const paths = new Set();
+        if (selection === undefined) {
+          for (const id of masterIds) for (const path of linkedPaths(this.workspace?.config || {}, "tm", id)) paths.add(path);
+        } else {
+          for (const item of selection || []) if (item?.purpose === "tm" && masterIds.has(item.libraryId) && item.path) paths.add(item.path);
+        }
+        const reviewPaths = [...paths].filter((path) => /.(mqxliff|xliff)$/iu.test(path));
+        if (!reviewPaths.length) return "";
+        try {
+          const report = await this.request({ action: "review-tm-import", projectId: token.view.projectId, libraryId: [...masterIds][0], paths: reviewPaths, dryRun: false, assumeConfirmed: true }, token);
+          await this.refresh();
+          if (!this.valid(token)) return "";
+          return `主 TM 导入：写入 ${report.written || 0} 条；学习轨迹新增 ${report.linked || 0} 条、更新 ${report.updated || 0} 条${report.ambiguous ? `；歧义 ${report.ambiguous} 条` : ""}${report.unmatched ? `；未匹配 ${report.unmatched} 条` : ""}`;
+        } catch (error) {
+          return `主 TM 导入失败：${error.message}`;
+        }
       }
       loadSection(name, operation) {
         return this.perform(`section:${name}`, async (token) => {
