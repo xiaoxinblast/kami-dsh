@@ -131,3 +131,13 @@ test("模型把规则数组序列化成字符串或写成对象时，仍解析�
   assert.equal(broken.patch.prompting?.additionalRules, undefined);
   assert.ok(broken.warnings.some((item) => item.reason.includes("必须是数组")));
 });
+
+test("顶层补丁被序列化成字符串或直接给规则数组时仍能还原", () => {
+  const fromString = sanitizeStrategyPatch(JSON.stringify({ prompting: { additionalRules: ["规则A"] } }));
+  assert.deepEqual(fromString.patch, { prompting: { additionalRules: ["规则A"] } });
+  assert.deepEqual(fromString.warnings, []);
+
+  const fromArray = sanitizeStrategyPatch(["规则A", "规则B"]);
+  assert.deepEqual(fromArray.patch, { prompting: { additionalRules: ["规则A", "规则B"] } });
+  assert.deepEqual(fromArray.warnings, []);
+});

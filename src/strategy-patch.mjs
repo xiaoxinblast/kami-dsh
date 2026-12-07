@@ -153,10 +153,20 @@ function sanitizeRetrievalItem(value, name, path, warnings) {
  */
 export function sanitizeStrategyPatch(patch) {
   const warnings = [];
-  if (!isPlainObject(patch)) return { patch: {}, warnings: [{ path: "strategyPatch", reason: "策略补丁必须是对象，已整体丢弃" }] };
+  // 模型偶尔把整个 strategyPatch 再序列化成字符串，或按"只返回规则列表"的歧义
+  // 直接给数组。先还原成对象，否则只能报"结构不合法"，无法继续判断内容。
+  let input = patch;
+  if (typeof input === "string") {
+    const text = input.trim();
+    if (text.startsWith("{") || text.startsWith("[")) {
+      try { input = JSON.parse(text); } catch { /* 保持原值，下面按非对象丢弃 */ }
+    }
+  }
+  if (Array.isArray(input)) input = { prompting: { additionalRules: input } };
+  if (!isPlainObject(input)) return { patch: {}, warnings: [{ path: "strategyPatch", reason: "策略补丁必须是对象，已整体丢弃" }] };
   const output = {};
 
-  for (const [section, value] of Object.entries(patch)) {
+  for (const [section, value] of Object.entries(input)) {
     if (section === "context") {
       if (!isPlainObject(value)) { warn(warnings, section, "context 必须是对象，已丢弃"); continue; }
       const context = {};

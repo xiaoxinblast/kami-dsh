@@ -239,3 +239,18 @@ test("修订补丁的结构问题与规则问题分开报错，序列化数组�
   await assert.rejects(() => reviseWith({ prompting: { additionalRules: { rule: "一条规则" } } }), /未通过白名单校验.*additionalRules 必须是数组/su);
   await assert.rejects(() => reviseWith({ prompting: { additionalInstruction: "补充说明", additionalRules: changed } }), /只能返回 prompting.additionalRules/u);
 });
+
+test("修订时 strategyPatch 直接给规则数组，也能还原为 additionalRules 并生成候选", async () => {
+  const { withRuntimeCall } = await import("../src/runtime-context.mjs");
+  const scope = { locale: "zh-CN", contentType: "dialogue", domain: "game", project: "revision-shape-tolerance" };
+  const baseline = Array.from({ length: 5 }, (_, index) => "基准规则" + index);
+  const champion = await store.saveTranslationSkill({ ...scope, status: "champion", strategy: { prompting: { additionalRules: baseline } } });
+  const candidate = await store.saveTranslationSkill({ ...scope, parentId: champion.id, status: "challenger", strategy: { prompting: { additionalRules: baseline } }, evidenceIds: ["train"] });
+  const trajectories = [{ id: "train", source: "原文", finalTranslation: "终稿", status: "completed", humanDecision: { accepted: true } }];
+  const changed = baseline.with(1, "标记随对应分句保留");
+  const revised = await withRuntimeCall({
+    embedded: true,
+    modelAdapter: async () => ({ content: JSON.stringify({ name: "修订", reason: "只改一条规则", strategyPatch: changed, evidenceIds: ["train"] }) })
+  }, () => proposal.proposeChallengerSkill({ scope, champion, trajectories, revision: { candidate, round: 1, jobId: "failed-eval", report: {}, holdout: [] } }));
+  assert.deepEqual(revised.strategy.prompting.additionalRules, changed);
+});
