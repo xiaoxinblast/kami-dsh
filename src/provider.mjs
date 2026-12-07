@@ -2374,6 +2374,34 @@ export async function describeReferenceWithModel({ name = "", kind = "", text = 
   return description;
 }
 
+/**
+ * 资料用途目录：一次调用同时给出「一句话用途」和「是否含换行/字数规格」。
+ * 规格判定交给模型读完节选再判断，避免用关键词把「一行」「游行」误判成排版规格。
+ */
+export async function describeReferenceCatalogWithModel({ name = "", kind = "", text = "", onUsage = null } = {}) {
+  const excerpt = String(text || "").trim().slice(0, 6_000);
+  if (!excerpt) throw new Error("这份资料没有可读正文，无法生成描述");
+  const content = await chat([
+    {
+      role: "system",
+      content: "你是本地化资料管理员。读资料节选，用一句话简体中文（总长不超过 60 字）说明这份资料能查到什么，供译者判断要不要读它。"
+        + "同时判断它是否明确规定换行或字数（例如每行多少字、最多几行、字数上限、改行规则）。"
+        + "只输出 JSON：{\"summary\":\"…\",\"layout\":true|false}。正文里普通的「行」字、示例、剧本行号都不算规格；没有明确规定 layout 为 false。"
+    },
+    { role: "user", content: `资料名：${name || "（未命名）"}
+资料类型：${kind || "其他"}
+正文节选：
+${excerpt}` }
+  ], configForRole("main"), { temperature: 0, timeoutMs: 60_000, maxTokens: 300, responseFormat: { type: "json_object" }, requestLabel: "资料用途", onUsage });
+  const match = String(content || "").match(/\{[\s\S]*\}/u);
+  let parsed = null;
+  try { parsed = JSON.parse(match ? match[0] : ""); } catch { parsed = null; }
+  const summary = String(parsed?.summary || "").trim().replace(/^["“]|["”]$/gu, "").slice(0, 120)
+    || String(content || "").trim().split(/\r?\n/u)[0].slice(0, 120);
+  if (!summary) throw new Error("模型没有返回资料描述");
+  return { summary, layout: parsed?.layout === true };
+}
+
 /** 语境分析：通读一整片条目，产出用途区间、跨条目关联与格式注意点。 */
 export async function analyzeDocumentContextWithModel({ filename = "", format = "", locale = "zh-CN", declaredPurpose = "", entries = [], part = null, onUsage = null } = {}) {
   const messages = contextBriefMessages({ filename, format, locale, declaredPurpose, entries, part });

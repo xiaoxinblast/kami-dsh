@@ -67,13 +67,18 @@ export function createReferenceCatalog({ dataDirectory, describe, readText, layo
         try {
           const text = typeof item.text === "string" && item.text.trim() ? item.text : await readText?.(item.path);
           if (!text || !String(text).trim()) throw new Error("没有可读正文");
-          const description = await describe({ name: item.name || item.path, kind: item.kind || "", text });
+          // describe 可返回字符串（只有用途）或 {summary, layout}（用途 + 是否含排版规格）。
+          const described = await describe({ name: item.name || item.path, kind: item.kind || "", text });
+          const summary = typeof described === "string" ? described : String(described?.summary || "");
+          const decided = typeof described === "object" && described && described.layout !== undefined ? Boolean(described.layout) : undefined;
+          if (!summary.trim()) throw new Error("没有生成资料用途");
           record.items[item.path] = {
             path: item.path,
             name: item.name || item.path,
             hash: item.hash,
-            summary: description,
-            layout: item.layout !== undefined ? Boolean(item.layout) : (layoutHint ? Boolean(await layoutHint({ path: item.path, text })) : false),
+            summary: summary.trim(),
+            layout: decided !== undefined ? decided
+              : (item.layout !== undefined ? Boolean(item.layout) : (layoutHint ? Boolean(await layoutHint({ path: item.path, text })) : false)),
             updatedAt: new Date().toISOString()
           };
           summary.scanned += 1;

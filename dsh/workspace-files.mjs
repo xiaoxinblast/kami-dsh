@@ -3,7 +3,7 @@ import { mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promis
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { localResourceInput, unsupportedResource } from "../src/local-resource-compiler.mjs";
 import { createReferenceCatalog } from "../src/reference-catalog.mjs";
-import { describeReferenceWithModel } from "../src/provider.mjs";
+import { describeReferenceCatalogWithModel } from "../src/provider.mjs";
 import { hasLayoutCue } from "../src/line-layout.mjs";
 import { extractOfficeText } from "../src/office-text.mjs";
 import { extractXliffPairs } from "../src/xliff-document.mjs";
@@ -150,7 +150,7 @@ async function scanReferenceCatalog(root, projectId, sources, context) {
   // 直接在本进程调用模型：走工作台 HTTP 需要人工授权，后台补扫会被权限门拦掉。
   const catalog = createReferenceCatalog({
     dataDirectory,
-    describe: ({ name, kind, text }) => describeReferenceWithModel({ name, kind, text }),
+    describe: ({ name, kind, text }) => describeReferenceCatalogWithModel({ name, kind, text }),
     readText: null,
     layoutHint: null
   });
