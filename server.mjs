@@ -9035,9 +9035,10 @@ async function evaluateQaBatch(batchId, projectId = "") {
   if (req.method === "GET" && url.pathname === "/api/references/catalog") {
     const projectId = String(url.searchParams.get("projectId") || "").trim();
     if (!projectId) return json(res, 400, { error: "缺少项目" });
+    const record = await referenceCatalog.load(projectId);
     const items = [...(await referenceCatalog.entries(projectId)).values()]
       .map(({ path, name, summary, layout, hash }) => ({ path, name, summary, layout: Boolean(layout), hash }));
-    return json(res, 200, { projectId, total: items.length, items });
+    return json(res, 200, { projectId, total: items.length, items, lastScan: record?.lastScan || null });
   }
   if (req.method === "POST" && url.pathname === "/api/references/describe-workspace") {
     const body = await readJsonBody(req);

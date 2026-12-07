@@ -90,6 +90,7 @@ export function createReferenceCatalog({ dataDirectory, describe, readText, layo
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, worker));
+    record.lastScan = { at: new Date().toISOString(), requested: files.length, ...summary, failures: summary.failures.slice(0, 20) };
     await save(record);
     return summary;
   }

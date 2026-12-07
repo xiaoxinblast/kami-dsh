@@ -122,18 +122,16 @@ export async function referenceSource(root, path, context) {
 }
 
 /** 工作区参考资料正文（用途扫描用）：只取足够判断用途的节选。 */
-async function workspaceReferenceExcerpt(root, path, context) {
+async function workspaceReferenceExcerpt(root, path) {
+  // 直接读本地文件：DSH 文件服务对中文/空格路径的解析在后台任务里不一定可用，
+  // 而这里只需要只读节选，root 已是 realpath 后的工作区根。
   try {
-    if (/\.(?:txt|md|csv)$/iu.test(path)) {
-      const { bytes } = await readSource(root, path, context, 200 * 1024);
-      return new TextDecoder("utf-8").decode(bytes);
-    }
-    if (/\.(?:docx|xlsx|pptx)$/iu.test(path)) {
-      const { bytes } = await readSource(root, path, context, 16 * 1024 * 1024);
-      return await extractOfficeText(path, bytes, bytes.length);
-    }
-  } catch {
-    return null;
+    const absolute = join(root, path);
+    const info = await stat(absolute);
+    if (/\.(?:txt|md|csv)$/iu.test(path)) return (await readFile(absolute)).toString("utf8");
+    if (/\.(?:docx|xlsx|pptx)$/iu.test(path)) return await extractOfficeText(path, await readFile(absolute), info.size);
+  } catch (error) {
+    console.error("[Kami] 资料节选读取失败", { path, error: String(error.message || error) });
   }
   return null;
 }
@@ -142,11 +140,14 @@ async function workspaceReferenceExcerpt(root, path, context) {
 async function scanReferenceCatalog(root, projectId, sources, context) {
   const items = [];
   for (const source of sources) {
-    const text = await workspaceReferenceExcerpt(root, source.path, context);
+    const text = await workspaceReferenceExcerpt(root, source.path);
     if (!text || !String(text).trim()) continue;
     items.push({ path: source.path, name: source.filename || source.path, hash: source.hash, text: String(text).slice(0, 6_000), layout: hasLayoutCue(text) });
   }
-  if (!items.length) return null;
+  if (!items.length) {
+    console.error("[Kami] 资料用途扫描跳过：没有读到任何正文", { total: sources.length });
+    return null;
+  }
   // 直接在本进程调用模型：走工作台 HTTP 需要人工授权，后台补扫会被权限门拦掉。
   const catalog = createReferenceCatalog({
     dataDirectory,
