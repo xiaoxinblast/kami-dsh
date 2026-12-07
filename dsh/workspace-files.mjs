@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { localResourceInput, unsupportedResource } from "../src/local-resource-compiler.mjs";
+import { hasLayoutCue } from "../src/line-layout.mjs";
+import { extractOfficeText } from "../src/office-text.mjs";
 import { extractXliffPairs } from "../src/xliff-document.mjs";
 import { readBatchOriginal } from "../src/batch-originals.mjs";
 import { matchReviewPairsToSegments } from "../src/external-review.mjs";
@@ -115,6 +117,35 @@ export async function referenceSource(root, path, context) {
   const entry = await checkedTarget(root, path, context), info = await context.fs.stat(entry.target, context.signal);
   if (info?.type !== "file") throw new Error(`不是普通文件：${entry.name}`);
   return { path: entry.name, filename: basename(entry.name), size: info.size, version: info.version };
+}
+
+/** 工作区参考资料正文（用途扫描用）：只取足够判断用途的节选。 */
+async function workspaceReferenceExcerpt(root, path, context) {
+  try {
+    if (/\.(?:txt|md|csv)$/iu.test(path)) {
+      const { bytes } = await readSource(root, path, context, 200 * 1024);
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+    if (/\.(?:docx|xlsx|pptx)$/iu.test(path)) {
+      const { bytes } = await readSource(root, path, context, 16 * 1024 * 1024);
+      return await extractOfficeText(path, bytes, bytes.length);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** 关联资料后补扫用途：正文由本侧读取，模型调用在 Host 侧后台执行。 */
+async function scanReferenceCatalog(root, projectId, sources, context, invoke) {
+  const items = [];
+  for (const source of sources) {
+    const text = await workspaceReferenceExcerpt(root, source.path, context);
+    if (!text || !String(text).trim()) continue;
+    items.push({ path: source.path, name: source.filename || source.path, hash: source.hash, text: String(text).slice(0, 6_000), layout: hasLayoutCue(text) });
+  }
+  if (!items.length) return null;
+  return invoke({ method: "POST", path: "/api/references/describe-workspace", body: { projectId, items } }, context);
 }
 
 export async function readSource(root, path, context, maxBytes, metadataOnly = false, cache) {
@@ -439,6 +470,12 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
     if (!resources || Array.isArray(resources) || typeof resources !== "object" || !Object.keys(resources).every((key) => [...Object.values(fields), "outputDirectory"].includes(key))) throw new Error("未知的任务资源字段");
     resourceObservations(resourceContext);
     const config = configValue({ ...state.config, ...resources });
+    let referenceCatalog = null;
+    const missingReferences = [];
+    if (config.references.length) {
+      try { referenceCatalog = JSON.parse(await readFile(join(dataDirectory, "runtime", "reference-catalog", `${config.projectId}.json`), "utf8")); }
+      catch { referenceCatalog = null; }
+    }
     const result = { id: randomUUID(), workspace: state.workspace, projectId: config.projectId, createdAt: new Date().toISOString(), outputDirectory: config.outputDirectory, resources: [], terms: [], memories: [], referenceChunks: [], guide: null,
       styleGuideMode: "compiled", ...(config.references.length ? { referenceMode: "agent-native" } : {}) };
     const guides = new Map();
@@ -465,7 +502,9 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
         }
         if (purpose === "reference") {
           const source = await referenceSource(state.workspace, path, context);
-          result.resources.push({ ...source, purpose, reader: "agent-native" });
+          const saved = referenceCatalog?.items?.[path];
+          result.resources.push({ ...source, purpose, reader: "agent-native", ...(saved?.summary ? { summary: saved.summary } : {}), ...(saved ? { layout: saved.layout === true } : {}) });
+          if (!saved || saved.hash !== source.hash) missingReferences.push(source);
           continue;
         }
         const library = ["terms", "tm"].includes(purpose) ? libraryById.get(compilationGroup(compilationState, purpose, path).libraryId) : null;
@@ -481,6 +520,10 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
     result.terms = mergeLibraryEntries(result.terms, "terms");
     if (guides.size) result.guide = { id: `workspace:${result.id}`, name: "工作区风格指南", instruction: [...guides].map(([text, paths]) => `【${paths.join(" · ")}】\n${text}`).join("\n\n"), projectId: config.projectId, status: "active" };
     result.memories = mergeLibraryEntries(result.memories, "tm");
+    if (missingReferences.length) {
+      // 首次关联时后台补扫用途，不阻塞建批；下一批开始就能拿到「文件名 + 用途」。
+      scanReferenceCatalog(state.workspace, config.projectId, missingReferences, context, invoke).catch(() => {});
+    }
     return result;
   }
   async function importFile(args, context) {

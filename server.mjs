@@ -47,6 +47,7 @@ import { narrowByDomain, normalizeMemoryText, rankQaCases, rankTranslationMemori
 import { embedSource } from "./src/embedding.mjs";
 import { countMemories, deleteBatchRun, deleteStyleProfile, deleteTranslationSkill, deleteUserProfile, learningDetailsById, persistImportCleaning, saveUserProfile } from "./src/store.mjs";
 import { describeReferenceWithModel } from "./src/provider.mjs";
+import { createReferenceCatalog } from "./src/reference-catalog.mjs";
 import { normalizeProviderProtocol } from "./src/provider-store.mjs";
 import { clearLogs, clearThinking, getLogSettings, getThinkingStats, installConsoleCapture, listLogs, listThinking, loadPreviousRunLogs, logInfo, readLogFile, readThinking, setLogLevel, writeLog } from "./src/logger.mjs";
 import { describeBatchColumns, exportBatchDocument, prepareBatchDocument } from "./src/batch-document.mjs";
@@ -1235,6 +1236,51 @@ async function runReferenceIngestInBackground({ taskId, documentId, visionMode =
         ingestReport: { ...(latest.ingestReport || {}), stage: hasChunks ? "ready" : "failed" }
       }).catch(() => {});
     }
+  } finally {
+    endBackgroundRun(taskId, control);
+  }
+}
+
+const referenceCatalog = createReferenceCatalog({
+  dataDirectory: DATA_ROOT,
+  describe: ({ name, kind, text }) => describeReferenceWithModel({ name, kind, text }),
+  readText: null,
+  layoutHint: null
+});
+
+/** 工作区关联资料的用途扫描：只生成「一句话用途 + 是否含排版规格」，正文由调用方提供。 */
+async function scanWorkspaceReferencesInBackground({ taskId, projectId, items }) {
+  const control = beginBackgroundRun(taskId);
+  try {
+    const summary = await referenceCatalog.scan(projectId, items, {
+      onProgress: (state, total) => {
+        updateBackgroundTaskProgress(taskId, {
+          progress: {
+            phase: "describing",
+            message: `资料用途扫描：${state.scanned + state.failed} / ${total}（成功 ${state.scanned}，失败 ${state.failed}）`,
+            percent: Math.round(((state.scanned + state.failed) / Math.max(total, 1)) * 100),
+            completed: state.scanned + state.failed,
+            total
+          }
+        }).catch(() => {});
+      }
+    });
+    await updateBackgroundTaskProgress(taskId, {
+      status: summary.failed && !summary.scanned ? "failed" : "completed",
+      progress: {
+        phase: summary.failed && !summary.scanned ? "failed" : "completed",
+        message: `资料用途扫描完成：成功 ${summary.scanned}，失败 ${summary.failed}`,
+        percent: 100,
+        completed: summary.scanned + summary.failed,
+        total: items.length
+      },
+      payload: summary
+    });
+  } catch (error) {
+    await updateBackgroundTaskProgress(taskId, {
+      status: "failed",
+      progress: { phase: "failed", message: error.message, percent: 100 }
+    }).catch(() => {});
   } finally {
     endBackgroundRun(taskId, control);
   }
@@ -8985,6 +9031,37 @@ async function evaluateQaBatch(batchId, projectId = "") {
     });
     runReferenceDescribeBatchInBackground({ taskId: task.id, documents }).catch((error) => console.error("[Kami] 资料 AI 扫描失败", error));
     return json(res, 202, { taskId: task.id, backgroundTaskId: task.id, total: documents.length, skipped: candidates.length - documents.length });
+  }
+  if (req.method === "GET" && url.pathname === "/api/references/catalog") {
+    const projectId = String(url.searchParams.get("projectId") || "").trim();
+    if (!projectId) return json(res, 400, { error: "缺少项目" });
+    const items = [...(await referenceCatalog.entries(projectId)).values()]
+      .map(({ path, name, summary, layout, hash }) => ({ path, name, summary, layout: Boolean(layout), hash }));
+    return json(res, 200, { projectId, total: items.length, items });
+  }
+  if (req.method === "POST" && url.pathname === "/api/references/describe-workspace") {
+    const body = await readJsonBody(req);
+    const projectId = String(body.projectId || "").trim();
+    if (!projectId) return json(res, 400, { error: "缺少项目" });
+    const items = (Array.isArray(body.items) ? body.items : []).map((item) => ({
+      path: String(item?.path || "").trim(),
+      name: String(item?.name || item?.path || "").trim(),
+      hash: String(item?.hash || "").trim(),
+      text: String(item?.text || ""),
+      ...(item?.layout !== undefined ? { layout: Boolean(item.layout) } : {})
+    })).filter((item) => item.path && item.hash);
+    if (!items.length) return json(res, 400, { error: "没有需要扫描的资料" });
+    const pending = await referenceCatalog.pending(projectId, items);
+    if (!pending.length) return json(res, 200, { skipped: items.length, total: 0 });
+    const task = await createBackgroundTask({
+      type: "reference_describe_workspace",
+      title: `资料用途扫描 · ${pending.length} 份`,
+      locale: ACTIVE_LOCALES[0],
+      projectId,
+      progress: { phase: "queued", message: "等待扫描", percent: 1, completed: 0, total: pending.length }
+    });
+    scanWorkspaceReferencesInBackground({ taskId: task.id, projectId, items: pending }).catch((error) => console.error("[Kami] 工作区资料扫描失败", error));
+    return json(res, 202, { backgroundTaskId: task.id, total: pending.length, skipped: items.length - pending.length });
   }
   if (req.method === "GET" && url.pathname.startsWith("/api/references/") && url.pathname.endsWith("/plan")) {
     const id = decodeURIComponent(url.pathname.slice("/api/references/".length, -"/plan".length));

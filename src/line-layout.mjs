@@ -7,6 +7,11 @@ const hardBreak = /\r\n|[\r\n]|<br\s*\/?>/iu;
 const scopeNames = new Map(Object.entries({ "对白": "dialogue", "对话": "dialogue", "台词": "dialogue", "UI": "ui", "界面": "ui", "通用": "all", "全部": "all" }));
 const layoutCue = /换行|換行|折行|断行|斷行|排版|段数|行宽|行寬|１行|换列|每行|单行|行数|行數|字数|字數|字符|全角|半角|改行|文字数|行まで|行以内|行以內|行限制|[一二三四五六七八九十百两]+\s*行|[0-9０-９]+\s*行|line|characters?\s*(?:limit|per)|\b(?:cols?|columns?|rows?|cpl)\b|行長|行幅|글자|줄|строк|wrap/iu;
 
+/** 正文是否提到换行/字数/字符等排版线索（资料用途扫描用它标记「含排版规格」）。 */
+export function hasLayoutCue(text) {
+  return layoutCue.test(String(text || ""));
+}
+
 export function hasSourceBreak(source, markers = []) {
   return hardBreak.test(source || "") || markers.some(marker => source?.includes(marker));
 }

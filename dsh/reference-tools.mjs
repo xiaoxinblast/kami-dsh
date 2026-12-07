@@ -68,7 +68,9 @@ export function createWorkspaceReferenceTools(ctx, agent, { workspace, reference
     async layoutFiles() {
       const context = { cwd: ctx.workingDirectory.get(agent.session), fs: ctx.fs, signal };
       if (await workspaceRoot(context) !== workspace) throw new Error("原文件所属工作区已切换");
-      return Promise.all(originals.map(async file => {
+      // 只有被资料目录标记为含排版规格的来源才进入换行核对；未标记的保留，兼容旧快照。
+      const layoutSources = [...styleGuides, ...references.filter(item => item.layout !== false)];
+      return Promise.all(layoutSources.map(async file => {
         const source = await referenceSource(workspace, file.path, context);
         source.version ??= (await readSource(workspace, file.path, context, undefined, true)).hash;
         return { ...source, purpose: file.purpose };
@@ -140,6 +142,7 @@ export function createWorkspaceReferenceTools(ctx, agent, { workspace, reference
     // chatWithTools uses an inclusive last-round index; the setting counts actual rounds.
     maxRounds: Math.max(0, maxRounds - 1),
     refs: () => [...used, ...(evidence?.refs() || [])],
+    referenceCatalog: () => references.map(({ path, summary, layout }) => ({ path, summary: summary || "", layout: layout === true })),
     async dispose() {
       if (!temporary) return;
       const { parent, path } = await temporary;
@@ -165,7 +168,7 @@ export function createWorkspaceReferenceTools(ctx, agent, { workspace, reference
           const skillService = names.has("skill") ? ctx.get?.("skills") : null;
           const skills = skillService?.list ? await skillService.list({ cwd: current, scope: agent, signal }) : [];
           const guide = name === guidesList.name, files = guide ? styleGuides : references;
-          return { text: `${guide ? "人工风格指南只保留关联，翻译或审校前必须直接读取并遵守以下原件中的完整规则、例外和正反例；优先于其他风格规则" : "参考资料只保留关联，请按需直接读取以下原件"}（版本为关联时记录，正文以实际读取的原件为准）：\n当前工作区：${current}\n请使用以下 absolutePath，或在当前工作区中使用 path；保留路径原文，不要推测用户目录。\n${files.map((item) => JSON.stringify({ path: item.path, absolutePath: resolve(current, item.path), version: item.version || item.hash })).join("\n")}${skills.length ? `\n当前会话技能目录（按需用 skill 加载）：\n${skills.map((item) => `${item.name}: ${item.description || ""}`).join("\n")}` : ""}`, refs: [] };
+          return { text: `${guide ? "人工风格指南只保留关联，翻译或审校前必须直接读取并遵守以下原件中的完整规则、例外和正反例；优先于其他风格规则" : "参考资料只保留关联，请按需直接读取以下原件"}（版本为关联时记录，正文以实际读取的原件为准）：\n当前工作区：${current}\n请使用以下 absolutePath，或在当前工作区中使用 path；保留路径原文，不要推测用户目录。\n${files.map((item) => JSON.stringify({ path: item.path, absolutePath: resolve(current, item.path), version: item.version || item.hash, ...(item.summary ? { summary: item.summary } : {}), ...(item.layout === true ? { layout: true } : {}) })).join("\n")}${skills.length ? `\n当前会话技能目录（按需用 skill 加载）：\n${skills.map((item) => `${item.name}: ${item.description || ""}`).join("\n")}` : ""}`, refs: [] };
         }
         const args = { ...(typeof raw === "string" ? JSON.parse(raw || "{}") : raw || {}) };
         if (name === evidence?.schema?.name) return await evidence.lookup(args);
