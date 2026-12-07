@@ -86,8 +86,8 @@ export function createWorkspaceReferenceTools(ctx, agent, { workspace, reference
       }
       // 换行与字数规格常写在 Office 资料里（例如字数确认表）。读不到正文就回退到人工查证，
       // 不能让整段因为资料是 xlsx/docx 就一律判为未查证。
-      if (!/\.(?:docx|xlsx|pptx)$/iu.test(file.path) || file.size > 16 * 1024 * 1024) return null;
-      const { bytes } = await readSource(workspace, file.path, context, 16 * 1024 * 1024);
+      if (!/\.(?:docx|xlsx|pptx)$/iu.test(file.path) || file.size > 64 * 1024 * 1024) return null;
+      const { bytes } = await readSource(workspace, file.path, context, 64 * 1024 * 1024);
       return extractOfficeText(file.path, bytes, file.size);
     },
     async readStyleGuide(path) {

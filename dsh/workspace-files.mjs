@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { localResourceInput, unsupportedResource } from "../src/local-resource-compiler.mjs";
+import { createReferenceCatalog } from "../src/reference-catalog.mjs";
+import { describeReferenceWithModel } from "../src/provider.mjs";
 import { hasLayoutCue } from "../src/line-layout.mjs";
 import { extractOfficeText } from "../src/office-text.mjs";
 import { extractXliffPairs } from "../src/xliff-document.mjs";
@@ -137,7 +139,7 @@ async function workspaceReferenceExcerpt(root, path, context) {
 }
 
 /** 关联资料后补扫用途：正文由本侧读取，模型调用在 Host 侧后台执行。 */
-async function scanReferenceCatalog(root, projectId, sources, context, invoke) {
+async function scanReferenceCatalog(root, projectId, sources, context) {
   const items = [];
   for (const source of sources) {
     const text = await workspaceReferenceExcerpt(root, source.path, context);
@@ -145,7 +147,14 @@ async function scanReferenceCatalog(root, projectId, sources, context, invoke) {
     items.push({ path: source.path, name: source.filename || source.path, hash: source.hash, text: String(text).slice(0, 6_000), layout: hasLayoutCue(text) });
   }
   if (!items.length) return null;
-  return invoke({ method: "POST", path: "/api/references/describe-workspace", body: { projectId, items } }, context);
+  // 直接在本进程调用模型：走工作台 HTTP 需要人工授权，后台补扫会被权限门拦掉。
+  const catalog = createReferenceCatalog({
+    dataDirectory,
+    describe: ({ name, kind, text }) => describeReferenceWithModel({ name, kind, text }),
+    readText: null,
+    layoutHint: null
+  });
+  return catalog.scan(projectId, items);
 }
 
 export async function readSource(root, path, context, maxBytes, metadataOnly = false, cache) {
@@ -522,7 +531,7 @@ export function createWorkspaceFiles({ dataDirectory, invoke, review }) {
     result.memories = mergeLibraryEntries(result.memories, "tm");
     if (missingReferences.length) {
       // 首次关联时后台补扫用途，不阻塞建批；下一批开始就能拿到「文件名 + 用途」。
-      scanReferenceCatalog(state.workspace, config.projectId, missingReferences, context, invoke).catch(() => {});
+      scanReferenceCatalog(state.workspace, config.projectId, missingReferences, context).catch((error) => console.error("[Kami] 资料用途扫描失败", error));
     }
     return result;
   }

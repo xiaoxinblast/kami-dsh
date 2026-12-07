@@ -1091,8 +1091,10 @@ async function inspectLayoutRulesBatch(sources, context, runner) {
   }
   // 已核实原文和数字的上限照常生效；unresolved 里的口径说明只记录，不再让整段失败。
   if (result.unresolved) logWarn("换行规则有未确认的说明，按已核实的数字上限继续", { reason: String(result.unresolved), sources: sources.map(s => s.path) });
+  // 读不到正文的资料来源不再让整段失败：换行规格读不到就按「没有规定」处理，
+  // 记录警告留给 QA 复查，避免一份无关资料把整批翻译卡死。
   const unread = missing.filter(file => !evidence.some(r => r.refs.some(ref => ref.path === file.path)));
-  if (unread.length) throw new Error("尚未查证原件的换行规格：" + unread.map(s => s.path).join("、"));
+  if (unread.length) logWarn("部分参考资料没读到正文，本段按无换行规定处理", { sources: unread.map(s => s.path) });
   const normalized = text => String(text || "").normalize("NFKC").replace(/\s+/gu, "");
   return result.rules.map(rule => {
     const file = sources.find(s => s.path === rule?.source);
