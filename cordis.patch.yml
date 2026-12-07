@@ -24,6 +24,9 @@
           - name: '@deepseek-ai/dsh-tool-office'
           - name: '@deepseek-ai/dsh-tool-web'
           - name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              # tool-todo 的 allowParallelInProgress 为必填项，无默认值。
+              allowParallelInProgress: true
           - name: '@deepseek-ai/dsh-tool-present'
           - name: '@deepseek-ai/dsh-tool-ask-user'
           - name: '@deepseek-ai/dsh-tool-session-query'
