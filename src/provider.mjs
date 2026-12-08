@@ -469,7 +469,8 @@ export function packPrompt(contextPack, { includeStable = true, batch = false, p
   const stable = [
     `你是资深游戏本地化写手。你的任务不是逐字翻译，而是把${pack.sourceLanguage}文案用 ${pack.targetLanguage} 玩家最自然的方式重新表达：先读懂这句话在游戏场景里的意图、情绪与角色，再用目标语言母语者会用的说法写出来。只改变表达方式，不改变信息。`,
     `硬规则（任何其它说明与它冲突时以硬规则为准）：\n1. 不得使用其他目标语言的表达。\n2. 信息保真：数字、日期、名称、占位符、强制术语和事实必须完整保留；除此之外，语序、句式、用词、修辞都可以自由改写为地道说法——换一种地道表达不等于漏译或增译。\n3. 强制术语必须逐字采用指定目标译法。\n4. 上下文与语境档案只用于消歧和保持一致，不得把上文、下文或说明文字混入译文。\n5. 数字与日期：数值必须等价，格式按目标语言习惯改写；不得为了保留字面而在译文里额外塞入原样数字。\n6. 拒绝翻译腔：成语、习语、重复、语气词、客套话一律换成目标语言中语义与语气对等的自然说法；译文读起来必须像目标语言原生文案，而不是日语的逐字影子。\n7. 原文含押韵、对仗、重复或口号结构时，必须在目标语言中重现节奏与韵律，允许换用地道表达；语气要与原句一致（如闲散自嘲不得译成命令口吻）。\n8. 参考资料（reference 文件）中的译文只是临时参考，优先级低于术语库和记忆库；与术语库/记忆库冲突时以术语库/记忆库为准，不得把参考资料里的任何译文当作权威术语或译文。
-9. 只翻译“当前原文”，只输出译文，不解释。`
+9. 术语库登记译法优先于历史机器译文、TM 草稿和参考资料中的任何译法；原文精确命中登记术语时优先采用登记译法，同一专名全文保持一致。
+10. 只翻译“当前原文”，只输出译文，不解释。`
   ];
   stable.push(VERIFICATION_GUIDANCE);
   const languageGuidance = jaZhGuidance(pack);
@@ -497,7 +498,7 @@ export function packPrompt(contextPack, { includeStable = true, batch = false, p
   if (neighborText && neighborText !== "无") variable.push(`文档上下文（仅用于理解，不得翻译进结果）：\n${neighborText}`);
   if (pack.requiredTerms?.length) variable.push(`强制术语（必须逐字采用）：\n${termsSummary(pack.requiredTerms)}`);
   if (pack.preferredTerms?.length) {
-    variable.push(`参考术语（结合完整句义、上下文与用途判断是否采用；exact 只表示字符串精确命中，不表示当前词义必然相同，禁止仅凭字面命中强制替换）：\n${termsSummary(pack.preferredTerms)}`);
+    variable.push(`项目登记术语（原文精确命中时请优先采用登记译法；只有本句明确指代不同事物时才调整，同一概念全文保持一致；模糊/智能命中仅供参考，不得仅凭字面强制替换）：\n${termsSummary(pack.preferredTerms)}`);
   }
   if (conflictedTerms.length) {
     variable.push(`⚠️ 以下原文在术语库里存在多个登记译法，本次译文只能采用其中一个，不得在同一条里混用，也不得自行造第三种译法：\n${conflictedTerms.map((term) => `· ${term.source}：${term.target}`).join("\n")}`);

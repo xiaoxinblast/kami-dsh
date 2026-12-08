@@ -55,7 +55,7 @@ test("术语提示把适用范围写成参考文本，而不是硬性限制", ()
   const preferred = (pack.preferredTerms || []).find((item) => item.source === "次へ");
   assert.ok(preferred, "术语应进入参考术语列表");
   assert.equal(preferred.applicability, "语体 ui；用途 button_label");
-  assert.match(preferred.note, /仅作参考/u);
+  assert.match(preferred.note, /请优先采用该登记译法/u);
   assert.match(preferred.note, /只是注释，不是硬性限制/u);
   assert.doesNotMatch(preferred.note, /不得强制采用/u);
 });

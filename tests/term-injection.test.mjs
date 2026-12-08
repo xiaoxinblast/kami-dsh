@@ -44,7 +44,8 @@ test("翻译时 AI 能看到术语库条目，跨语体术语也带适用范围�
     assert.match(text, /次へ/u, "原文中的术语应出现在提示里");
     assert.match(text, /下一步/u, "术语登记译法应发给 AI");
     assert.match(text, /语体 ui/u, "术语的适用范围应以文本形式提供");
-    assert.match(text, /仅作参考|只是注释，不是硬性限制/u, "适用范围只作参考，不是硬性限制");
+    assert.match(text, /请优先采用该登记译法/u, "精确命中的登记术语应优先采用");
+    assert.match(text, /只是注释，不是硬性限制/u, "适用范围只作参考，不是硬性限制");
   } finally {
     await workbench.close();
     await close();

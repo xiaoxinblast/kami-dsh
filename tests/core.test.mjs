@@ -72,7 +72,7 @@ test("跨主分类术语可以参考，但不会成为强制术语", () => {
   const pack = buildContextPack({ source: "购买高级通行证即可领取奖励", locale: "ja-JP", classification: classifyContent("购买高级通行证即可领取奖励", "store"), matches, domain: "game" });
   assert.equal(pack.requiredTerms.length, 0);
   assert.equal(pack.preferredTerms.length, 1);
-  assert.match(pack.preferredTerms[0].note, /仅作参考/u);
+  assert.match(pack.preferredTerms[0].note, /请优先采用该登记译法/u);
   assert.match(pack.preferredTerms[0].note, /只是注释，不是硬性限制/u);
 });
 
@@ -182,7 +182,7 @@ test("正式术语精确命中仍作为语境参考，不因旧约束字段触�
   const pack = buildContextPack({ source: "全新高级通行证现已登场", locale: "ja-JP", classification: classifyContent("全新高级通行证现已登场", "marketing"), matches, domain: "game" });
   assert.equal(pack.requiredTerms.length, 0);
   assert.equal(pack.preferredTerms[0].matchMode, "exact");
-  assert.match(pack.preferredTerms[0].note, /当前句义/);
+  assert.match(pack.preferredTerms[0].note, /请优先采用该登记译法/u);
   const issues = runQa({ source: "全新高级通行证现已登场", translation: "新商品が登場", matches, locale: "ja-JP" });
   assert.equal(issues.some((issue) => issue.type === "required_term"), false);
 });

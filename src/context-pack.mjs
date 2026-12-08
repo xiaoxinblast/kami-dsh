@@ -144,11 +144,9 @@ export function buildContextPack({ source, locale, classification, matches, doma
       ...(conflictedSources.has(normalizeSource(term.source || matchPhrase || "")) ? { conflict: true } : {}),
       ...(applicability ? { applicability } : {}),
       note: [
-        scopeMismatch
-          ? "该术语标注的适用场景与本次不同：仅作参考，可结合句义灵活采用"
-          : (mode === "exact"
-            ? "原文精确命中，但仍须结合当前句义判断是否采用登记译法"
-            : "疑似术语，仅供参考"),
+        mode === "exact"
+          ? "原文精确命中项目登记术语：请优先采用该登记译法；只有本句明确指代不同事物时才调整，同一概念全文保持一致"
+          : "疑似术语，仅供参考；结合句义判断，不得仅凭字面强制替换",
         applicability ? `术语适用范围：${applicability}（只是注释，不是硬性限制）` : "",
         String(term.note || "").trim()
       ].filter(Boolean).join("；")
