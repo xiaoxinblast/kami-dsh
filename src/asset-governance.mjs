@@ -146,7 +146,7 @@ export function matchesAssetScope(asset, context = {}, options = {}) {
 }
 
 /** Return explicit reasons so the UI/audit log can explain every exclusion. */
-export function evaluateAssetEffectiveness(asset, context = {}, { kind = "term", now = new Date() } = {}) {
+export function evaluateAssetEffectiveness(asset, context = {}, { kind = "term", now = new Date(), ignorePlacementScope = false } = {}) {
   const normalized = normalizeAssetGovernance(asset, { kind });
   const reasons = [];
   const nowMs = now instanceof Date ? now.valueOf() : Date.parse(now);
@@ -159,7 +159,12 @@ export function evaluateAssetEffectiveness(asset, context = {}, { kind = "term",
   if (Number.isNaN(to)) reasons.push("invalid_valid_to");
   else if (to !== null && to < nowMs) reasons.push("expired");
   if (from !== null && to !== null && !Number.isNaN(from) && !Number.isNaN(to) && from > to) reasons.push("invalid_valid_range");
-  if (!matchesAssetScope(normalized, context, { kind })) reasons.push("scope_mismatch");
+  if (ignorePlacementScope) {
+    // 术语的语体/渠道/平台/地区范围只作文本提示，不参与准入；语言与项目仍是硬边界。
+    const scope = normalized.scope;
+    if (!scopeDimensionMatches(scope.locales, firstDefined(context.locale, context.targetLocale))) reasons.push("scope_mismatch");
+    if (!scopeDimensionMatches(scope.projects, context.project)) reasons.push("scope_mismatch");
+  } else if (!matchesAssetScope(normalized, context, { kind })) reasons.push("scope_mismatch");
   return { asset: normalized, effective: reasons.length === 0, reasons };
 }
 
@@ -183,10 +188,10 @@ export function selectLatestAssetVersions(assets = []) {
   return [...winners.values()];
 }
 
-export function filterEffectiveTerms(terms = [], context = {}, { now = new Date() } = {}) {
+export function filterEffectiveTerms(terms = [], context = {}, { now = new Date(), ignorePlacementScope = false } = {}) {
   const approved = [];
   for (const term of Array.isArray(terms) ? terms : []) {
-    const result = evaluateAssetEffectiveness(term, context, { kind: "term", now });
+    const result = evaluateAssetEffectiveness(term, context, { kind: "term", now, ignorePlacementScope });
     if (!result.effective) continue;
     if (result.asset.approvalStatus !== "approved" || result.asset.assetTier !== ASSET_TIERS.FORMAL) continue;
     approved.push(result.asset);

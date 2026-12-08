@@ -123,15 +123,16 @@ export function buildContextPack({ source, locale, classification, matches, doma
     localeInstruction: LOCALES[locale].defaultInstruction,
     punctuation: punctuationGuidance(locale, titleOverrides),
     // 注释为空时不下发这个键：提示词里塞满 `"note": ""` 只是噪音。
-    requiredTerms: required.map(({ term, expectedTarget, libraryName, libraryPriority }) => ({
+    requiredTerms: required.map(({ term, expectedTarget, libraryName, libraryPriority, applicability }) => ({
       source: term.source,
       target: expectedTarget || term.source,
       preserveOriginal: true,
       ...(String(term.note || "").trim() ? { note: term.note } : {}),
+      ...(applicability ? { applicability } : {}),
       libraryName: libraryName || term.libraryName || "",
       libraryPriority: libraryPriority ?? term.libraryPriority ?? null
     })),
-    preferredTerms: preferred.map(({ term, mode, matchPhrase, score, scopeMismatch }) => ({
+    preferredTerms: preferred.map(({ term, mode, matchPhrase, score, scopeMismatch, applicability }) => ({
       source: term.source,
       matchedSource: matchPhrase,
       target: term.target,
@@ -141,11 +142,16 @@ export function buildContextPack({ source, locale, classification, matches, doma
       libraryPriority: Number.isFinite(Number(term.libraryPriority)) ? Number(term.libraryPriority) : null,
       forbidden: term.forbidden || [],
       ...(conflictedSources.has(normalizeSource(term.source || matchPhrase || "")) ? { conflict: true } : {}),
-      note: scopeMismatch
-        ? `该术语不属于当前主分类，仅作跨场景参考，不得强制采用。${term.note || ""}`
-        : (mode === "exact"
-          ? `原文精确命中，但仍须结合当前句义判断是否采用登记译法，不得仅凭字符串强制替换。${term.note || ""}`
-          : `疑似术语，仅供参考，不得未经判断强制替换。${term.note || ""}`)
+      ...(applicability ? { applicability } : {}),
+      note: [
+        scopeMismatch
+          ? "该术语标注的适用场景与本次不同：仅作参考，可结合句义灵活采用"
+          : (mode === "exact"
+            ? "原文精确命中，但仍须结合当前句义判断是否采用登记译法"
+            : "疑似术语，仅供参考"),
+        applicability ? `术语适用范围：${applicability}（只是注释，不是硬性限制）` : "",
+        String(term.note || "").trim()
+      ].filter(Boolean).join("；")
     })),
     protectedTokens: extractProtectedTokens(source, { numericUnits: !chineseQaLocale(locale) }),
     factSchema: factSchema ? {

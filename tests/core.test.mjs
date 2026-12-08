@@ -72,7 +72,8 @@ test("跨主分类术语可以参考，但不会成为强制术语", () => {
   const pack = buildContextPack({ source: "购买高级通行证即可领取奖励", locale: "ja-JP", classification: classifyContent("购买高级通行证即可领取奖励", "store"), matches, domain: "game" });
   assert.equal(pack.requiredTerms.length, 0);
   assert.equal(pack.preferredTerms.length, 1);
-  assert.match(pack.preferredTerms[0].note, /跨场景参考/);
+  assert.match(pack.preferredTerms[0].note, /仅作参考/u);
+  assert.match(pack.preferredTerms[0].note, /只是注释，不是硬性限制/u);
 });
 
 test("同一中文源词在不同语言资产库中只返回当前目标语言", () => {

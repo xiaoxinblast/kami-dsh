@@ -123,6 +123,24 @@ function intersects(left, right) {
   return false;
 }
 
+function describeTermScope(term = {}) {
+  const parts = [];
+  const values = (items) => (Array.isArray(items) ? items : []).map((item) => String(item || "").trim()).filter(Boolean);
+  const contentTypes = values(term.contentTypes).filter((value) => value !== "general");
+  const domains = values(term.domains).filter((value) => value !== "general");
+  const tags = values(term.contentTags);
+  const channels = values(term.channels);
+  const platforms = values(term.platforms);
+  const regions = values(term.regions);
+  if (contentTypes.length) parts.push(`语体 ${contentTypes.join("、")}`);
+  if (domains.length) parts.push(`领域 ${domains.join("、")}`);
+  if (tags.length) parts.push(`用途 ${tags.join("、")}`);
+  if (channels.length) parts.push(`渠道 ${channels.join("、")}`);
+  if (platforms.length) parts.push(`平台 ${platforms.join("、")}`);
+  if (regions.length) parts.push(`地区 ${regions.join("、")}`);
+  return parts.join("；");
+}
+
 function prepareTerm(term) {
   const cached = TERM_PREP_CACHE.get(term);
   if (cached) return cached;
@@ -173,7 +191,7 @@ export function matchTerms(text, assets, {
   // 治理准入：只保留已批准、正式层级、当前有效且投放范围命中的术语版本。
   const governedTerms = filterEffectiveTerms(assets.terms ?? [], {
     locale: assets.locale, project, channel, platform, region
-  }, { now });
+  }, { now, ignorePlacementScope: true });
   // 候选预筛：精确命中要求"首两字片段"出现在原文里；模糊/智能命中要求至少共享一个
   // 两字片段。4 万条术语时这一步把每句的候选从 4 万降到几百，滑窗只在这些候选上跑。
   // 超长句子直接跳过模糊/智能匹配（见 FUZZY_MAX_TEXT_LENGTH）：长句里术语基本是原样使用，
@@ -244,6 +262,7 @@ export function matchTerms(text, assets, {
       score: Math.min(1, best.score + scopeBoost(term, contentType, domain)),
       locale: assets.locale,
       scopeMismatch: !isContentScopeCompatible(term, contentType),
+      applicability: describeTermScope(term),
       caseSensitive,
       // 保留原文的术语，期望译文里出现的是原文形态本身，而不是 target 字段。
       expectedTarget: expectedTermTarget(term, { matchedSource: best.matchPhrase || term.source }),

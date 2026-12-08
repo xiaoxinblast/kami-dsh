@@ -29,7 +29,7 @@ test("已废弃的术语版本不再生效", () => {
   assert.equal(matchTerms("旧称仍在文中", collection, { now: NOW }).length, 0);
 });
 
-test("术语的适用平台与地区真的会收窄匹配", () => {
+test("术语的适用平台与地区只作提示，不再把术语挡在匹配之外", () => {
   const collection = assets([
     { id: "ps-only", source: "会员", target: "メンバーシップ", platforms: ["playstation_store"] },
     { id: "anywhere", source: "礼包", target: "パック" }
@@ -37,11 +37,13 @@ test("术语的适用平台与地区真的会收窄匹配", () => {
   const onPlaystation = matchTerms("会员礼包", collection, { platform: "playstation_store", now: NOW });
   assert.deepEqual(onPlaystation.map((item) => item.term.id).sort(), ["anywhere", "ps-only"]);
 
+  // 平台不符的术语也作为参考发给 AI，只把适用范围写成提示，不再准入过滤。
   const onSteam = matchTerms("会员礼包", collection, { platform: "steam", now: NOW });
-  assert.deepEqual(onSteam.map((item) => item.term.id), ["anywhere"], "平台不符的术语不应被强制");
+  assert.deepEqual(onSteam.map((item) => item.term.id).sort(), ["anywhere", "ps-only"], "平台不符的术语仍应作为参考发给 AI");
+  assert.match(onSteam.find((item) => item.term.id === "ps-only").applicability, /平台 playstation_store/u);
 
   const unspecified = matchTerms("会员礼包", collection, { now: NOW });
-  assert.equal(unspecified.length, 2, "调用方不传投放上下文时保持旧行为，不做收窄");
+  assert.equal(unspecified.length, 2, "调用方不传投放上下文时保持旧行为");
 });
 
 test("同一源词按术语库优先级取最高库，同优先级保留冲突", () => {
