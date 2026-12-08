@@ -127,7 +127,7 @@ export function buildContextPack({ source, locale, classification, matches, doma
       source: term.source,
       target: expectedTarget || term.source,
       preserveOriginal: true,
-      ...(String(term.note || "").trim() ? { note: term.note } : {}),
+      ...(String(term.note || "").trim() ? { note: term.note, userNote: String(term.note).trim() } : {}),
       ...(applicability ? { applicability } : {}),
       libraryName: libraryName || term.libraryName || "",
       libraryPriority: libraryPriority ?? term.libraryPriority ?? null
@@ -143,6 +143,7 @@ export function buildContextPack({ source, locale, classification, matches, doma
       forbidden: term.forbidden || [],
       ...(conflictedSources.has(normalizeSource(term.source || matchPhrase || "")) ? { conflict: true } : {}),
       ...(applicability ? { applicability } : {}),
+      ...(String(term.note || "").trim() ? { userNote: String(term.note).trim() } : {}),
       note: [
         mode === "exact"
           ? "原文精确命中项目登记术语：请优先采用该登记译法；只有本句明确指代不同事物时才调整，同一概念全文保持一致"

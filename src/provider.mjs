@@ -462,9 +462,14 @@ export function packPrompt(contextPack, { includeStable = true, batch = false, p
   const exampleHint = localeExamples.length
     ? `本地化示范（左：原文 → 直译，右：合格的地道译法。请达到右侧的水平）：\n${localeExamples.map((item) => `· ${item.source} → ${item.literal} ✗ / ${item.idiomatic} ✓（${item.note}）`).join("\n")}\n`
     : "";
-  const termsSummary = (terms = []) => terms
-    .map((term) => `· ${term.source} → ${term.target}${term.note ? `（${term.note}）` : ""}${term.matchMode ? ` [${term.matchMode}]` : ""}`)
-    .join("\n");
+  // 术语条目给模型的是结构化数据；规则只在段落标题说一次，避免每条重复长句。
+  const termsSummary = (terms = []) => `[${terms.map((term) => JSON.stringify({
+    source: term.source,
+    target: term.target,
+    ...(term.matchMode ? { match: term.matchMode } : {}),
+    ...(term.applicability ? { usage: term.applicability } : {}),
+    ...(term.userNote ? { note: term.userNote } : {})
+  })).join(",")}]`;
   const conflictedTerms = (pack.preferredTerms || []).filter((term) => term.conflict === true);
   const stable = [
     `你是资深游戏本地化写手。你的任务不是逐字翻译，而是把${pack.sourceLanguage}文案用 ${pack.targetLanguage} 玩家最自然的方式重新表达：先读懂这句话在游戏场景里的意图、情绪与角色，再用目标语言母语者会用的说法写出来。只改变表达方式，不改变信息。`,
