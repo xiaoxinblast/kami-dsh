@@ -54,12 +54,14 @@ test("学习入口将同类换行规则冻结给两侧；人工合行可学习�
       const rounds = job.result.report.structure[side];
       assert.ok(rounds.every(r => r.attemptedRepairs === 0 && r.final.missingLineBreaks === 0 && r.final.extraLineBreaks === 0));
     }
-    assert.equal(calls.filter(c => c === "翻译").length, 40);
+    // 快筛先跑 10 条训练样本（1 个生效版本 + 3 个方向 = 40 次翻译），评测再跑 40 次翻译/40 次 AIQA。
+    assert.equal(calls.filter(c => c === "翻译").length, 80);
     assert.equal(calls.filter(c => c === "AIQA").length, 40);
-    assert.equal(proposals.filter(feedback => !feedback).length, 1);
+    assert.equal(proposals.filter(feedback => !feedback).length, 3, "首次按三个方向各复盘一次");
     assert.ok(proposals.filter(Boolean).every(feedback => feedback.failedGates.some(gate => gate.id === "material_gain")));
-    assert.equal(calls.length, 80 + proposals.length, "自动复盘与句段翻译重试分开计数");
-    assert.ok(inputs.every(text => text.includes("每行最多 8 字") && !text.includes("留出答案不得透传")));
+    assert.equal(calls.length, 120 + proposals.length, "自动复盘、快筛翻译、评测翻译与 AIQA 分开计数");
+    assert.ok(inputs.every(text => text.includes("每行最多 8 字")));
+    assert.ok(inputs.slice(40).every(text => !text.includes("留出答案不得透传")), "评测留出样本不透传训练期引用");
     assert.ok(inputs.some(text => text.includes("已核对表格")));
     assert.ok(inputs.some(text => text.includes("行宽")));
   } finally { await wb.close(); await rm(root, { recursive: true, force: true }); }

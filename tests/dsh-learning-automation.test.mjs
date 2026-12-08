@@ -23,6 +23,9 @@ test("终稿关联自动产生候选，质量回退后定向修订、独立复�
   await mkdir(cwd);
   const { fs, close } = await workspaceFs(); let proposals = 0;
   const trainingIds = new Set();
+  // 快筛只跑训练样本：候选在快筛阶段保持与生效版本一致，不因换一种说法被快筛误杀；
+  // 进入完整评测之后才暴露质量回退，交给评测和修订流程判断。
+  let screeningCandidatesLeft = 0;
   const open = () => createWorkbench({ dataDirectory: join(directory, "data"), modelAdapter: async (_messages, options) => {
     if (options.requestLabel === "翻译技能复盘") {
       proposals += 1;
@@ -37,11 +40,18 @@ test("终稿关联自动产生候选，质量回退后定向修订、独立复�
         assert.deepEqual(Object.keys(evaluationFeedback).sort(), ["failedGates", "failedStrategy", "failedVersion", "metrics", "structureByRound"]);
         assert.ok(evaluationFeedback.structureByRound.candidate.every((round) => Number.isInteger(round.first.missingLineBreaks)));
       }
-      return { content: JSON.stringify({ name: "自动候选", reason: "人工终稿", strategyPatch: { prompting: { additionalRules: [proposals >= 4 ? "保持动词简洁" : `调整语序 ${proposals}`] } }, evidenceIds: trajectories.map((item) => item.id) }) };
+      // 首次三个方向各 10 条快筛 = 30 次候选翻译；修订只有一个方向 = 10 次。
+      screeningCandidatesLeft = evaluationFeedback ? 10 : 30;
+      return { content: JSON.stringify({ name: "自动候选", reason: "人工终稿", strategyPatch: { prompting: { additionalRules: [proposals >= 6 ? "保持动词简洁" : `调整语序 ${proposals}`] } }, evidenceIds: trajectories.map((item) => item.id) }) };
     }
     if (options.requestLabel === "AIQA") return { content: '{"issues":[]}' };
     const messages = JSON.stringify(_messages);
-    return { content: messages.includes("保持动词简洁") ? "返回。" : messages.includes("调整语序") ? "前往陌生的城市。" : "返航。" };
+    if (messages.includes("保持动词简洁")) return { content: "返回。" };
+    if (messages.includes("调整语序")) {
+      if (screeningCandidatesLeft > 0) { screeningCandidatesLeft -= 1; return { content: "返航。" }; }
+      return { content: "前往陌生的城市。" };
+    }
+    return { content: "返航。" };
   } });
   let wb = await open();
   const context = { cwd, fs, human: true, modelRoute: { provider: "fixture", model: "fixture-model" } };
@@ -59,7 +69,7 @@ test("终稿关联自动产生候选，质量回退后定向修订、独立复�
     assert.equal(linked.trajectoriesLinked, 10, JSON.stringify(linked));
     const waiting = await until(overview, (value) => value.candidates.length === 1 && value.automation?.status === "waiting");
     assert.equal(waiting.automation.missingSamples, 20);
-    assert.equal(proposals, 1);
+    assert.equal(proposals, 3, "首次按三个方向各提议一次");
     const again = await wb.perform(operation, context);
     assert.equal(again.alreadyLinked, true);
     await wb.close();
@@ -88,7 +98,7 @@ test("终稿关联自动产生候选，质量回退后定向修订、独立复�
     assert.equal(finished.automation.status, "ready", JSON.stringify(finished.automation));
     const gate = await wb.invoke({ path: `/api/quality/gate?locale=zh-CN&projectId=${projectId}&skillId=${finished.candidates[0].id}` }, context);
     assert.equal(gate.status, "pass");
-    assert.equal(proposals, 4);
+    assert.equal(proposals, 6, "首次三个方向 + 三次修订复盘");
     assert.deepEqual(finished.candidates[0].strategy.prompting.additionalRules, ["保持动词简洁"]);
     assert.equal(finished.candidates[0].metadata.evaluationRevision.excludedSources.length, 60);
     assert.equal(finished.candidates[0].metadata.evaluationRevision.previousId, exhausted.automation.candidateId);

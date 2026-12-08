@@ -195,13 +195,14 @@ test("界面与后端同口径：只有人工采纳终稿能生成候选", async
   assert.match(app, /根据人工采纳终稿生成候选技能/u);
 });
 
-test("修订从生效规则出发，只允许一处变化，忽略失败版的其他改动", async () => {
+test("修订从失败候选继承规则，只允许相对它变化一处", async () => {
   const { withRuntimeCall } = await import("../src/runtime-context.mjs");
   const scope = { locale: "zh-CN", contentType: "dialogue", domain: "game", project: "single-rule" };
   const baseline = Array.from({ length: 12 }, (_, index) => "基准规则" + index);
   const champion = await store.saveTranslationSkill({ ...scope, status: "champion", strategy: { prompting: { additionalRules: baseline } } });
+  const previousRules = ["上一版引起回退的规则"];
   const candidate = await store.saveTranslationSkill({ ...scope, parentId: champion.id, status: "challenger",
-    strategy: { prompting: { additionalRules: ["上一版引起回退的规则"] }, retrieval: { qaCases: { limit: 9 } } }, evidenceIds: ["train"] });
+    strategy: { prompting: { additionalRules: previousRules }, retrieval: { qaCases: { limit: 9 } } }, evidenceIds: ["train"] });
   const trajectories = [{ id: "train", source: "原文", finalTranslation: "人工终稿", status: "completed", humanDecision: { accepted: true } }];
   const holdout = [{ id: "holdout", source: "保留给独立测试的原句" }];
   const proposeRules = additionalRules => withRuntimeCall({
@@ -211,12 +212,15 @@ test("修订从生效规则出发，只允许一处变化，忽略失败版的�
       return { content: JSON.stringify({ name: "新候选", reason: "仅修改措辞规则", strategyPatch: { prompting: { additionalRules } }, evidenceIds: ["train"] }) };
     }
   }, () => proposal.proposeChallengerSkill({ scope, champion, trajectories, revision: { candidate, round: 1, jobId: "failed-eval", report: {}, holdout } }));
-  await assert.rejects(() => proposeRules(baseline), /只增删或修改一条/);
-  await assert.rejects(() => proposeRules(["改变多处", "整体替换"]), /只增删或修改一条/);
-  const changed = baseline.with(4, "标记随对应分句保留");
+  // 相对失败候选变化一条才允许：直接返回生效版本的 12 条会被拒绝。
+  await assert.rejects(() => proposeRules(baseline), /相对失败候选只增删或修改一条/);
+  await assert.rejects(() => proposeRules(["改变多处", "整体替换"]), /相对失败候选只增删或修改一条/);
+  const changed = previousRules.with(0, "按上下文修正的规则");
   const revised = await proposeRules(changed);
   assert.deepEqual(revised.strategy.prompting.additionalRules, changed);
-  assert.equal(revised.strategy.retrieval, undefined);
+  assert.equal(revised.strategy.prompting.additionalRules.length, 1, "继承失败候选后只改一条，不会把生效版本的规则整段带进来");
+  assert.deepEqual(revised.strategy.retrieval, { qaCases: { limit: 9 } }, "失败候选的其他策略参数应被继承");
+  assert.equal(revised.metadata.evaluationRevision.previousId, candidate.id);
   assert.deepEqual(revised.metadata.evaluationRevision.excludedCaseIds, ["holdout"]);
 });
 

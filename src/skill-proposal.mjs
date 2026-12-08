@@ -8,6 +8,7 @@ import { EVALUATION_POLICY_VERSION } from "./evaluation-policy.mjs";
 import { collectTrainingEvidenceIds, learningSourceKey, mergeTranslationSkillPatch } from "./learning-engine.mjs";
 import { getProviderConfig, proposeSkillPatchFromGateReview, proposeTranslationSkillWithModel } from "./provider.mjs";
 import { getTranslationSkill, listTranslationSkills, saveTranslationSkill } from "./store.mjs";
+import { PROPOSAL_DIRECTIONS } from "./proposal-planning.mjs";
 import { sanitizeStrategyPatch } from "./strategy-patch.mjs";
 import { isDeepStrictEqual } from "node:util";
 
@@ -118,8 +119,8 @@ function isSingleRuleChange(before, after) {
  * Propose and persist a challenger for one exact scope. Throws the same 409 as
  * the manual endpoint when no usable trajectory exists.
  */
-export async function proposeChallengerSkill({ scope, champion, trajectories = [], revision, loadSelected, resolveLayouts, promptVersion = "kami-translation-v1" }) {
-  const previous = revision?.candidate;
+/** 准备多方向生成共用的上下文：训练样本、语体、证据与失败反馈。 */
+async function prepareProposal({ scope, champion, trajectories = [], previous, loadSelected, resolveLayouts, revision }) {
   const historicalIds = new Set(previous?.evidenceIds || []);
   const training = previous ? trajectories.filter((item) => historicalIds.has(item.id)) : trajectories;
   const selected = selectProposalTrajectories(training, 40, !previous, { contentType: scope.contentType });
@@ -150,102 +151,170 @@ export async function proposeChallengerSkill({ scope, champion, trajectories = [
   const trainingSources = previous
     ? [...new Set([...(previous.metadata?.trainingSources || []), ...training.map((item) => item.source).filter(Boolean)])]
     : usable.map((item) => item.source).filter(Boolean);
-  const evaluationFeedback = previous && {
-    failedVersion: previous.version, failedStrategy: previous.strategy,
-    ...(revision.report.structure ? { structureByRound: revision.report.structure } : {}),
-    failedGates: (revision.report.gates || []).filter((gate) => gate.passed === false).map(({ id, label, detail }) => ({ id, label, detail })),
+  const evaluationFeedback = previous && revision ? {
+    failedVersion: previous.version,
+    failedStrategy: previous.strategy,
+    ...(revision.report?.structure ? { structureByRound: revision.report.structure } : {}),
+    failedGates: (revision.report?.gates || []).filter((gate) => gate.passed === false).map(({ id, label, detail }) => ({ id, label, detail })),
     // Older line-count metrics used strict source parity. Only the recomputed summary can diagnose those samples.
-    metrics: (revision.report.metrics || []).filter(metric => revision.report.reproducibility?.policyVersion === EVALUATION_POLICY_VERSION || !["firstLineBreakErrors", "finalLineBreakErrors"].includes(metric.key)).map(({ key, champion, candidate, delta }) => ({ key, champion, candidate, delta }))
-  };
+    metrics: (revision.report?.metrics || []).filter(metric => revision.report?.reproducibility?.policyVersion === EVALUATION_POLICY_VERSION || !["firstLineBreakErrors", "finalLineBreakErrors"].includes(metric.key)).map(({ key, champion, candidate, delta }) => ({ key, champion, candidate, delta }))
+  } : null;
   const layouts = resolveLayouts ? await resolveLayouts(scope, usable) : {};
   const examples = usable.map(item => layouts[item.id] ? { ...item, lineLayout: layouts[item.id] } : item);
-  const proposed = await proposeTranslationSkillWithModel({ ...scope, champion: { id: champion.id, name: champion.name, version: champion.version, strategy: champion.strategy }, trajectories: examples, evaluationFeedback });
-  // 模型返回的策略补丁是不可信输入：白名单校验、数值夹紧、长度截断与注入特征拦截。
+  return { previous, usable, examples, trainingBuckets, candidateScope, trainingEvidenceIds, trainingSources, evaluationFeedback };
+}
+
+/** 校验并合并单个方向的模型输出；无效时抛出带原因的错误。 */
+function buildProposalFromModel({ proposed, direction, context, champion, previous, revision }) {
   const sanitized = sanitizeStrategyPatch(proposed.strategyPatch);
   const normalized = normalizeProposalPatch(sanitized.patch, { first: !previous });
   const proposalWarnings = [...sanitized.warnings, ...normalized.warnings];
   const warningSummary = proposalWarnings.length
     ? `（已丢弃/修正：${proposalWarnings.slice(0, 3).map((item) => `${item.path} ${item.reason}`).join("；")}${proposalWarnings.length > 3 ? " …" : ""}）`
     : "";
-  const rejectProposal = (message) => {
+  const reject = (message) => {
     const error = new Error(`${message}${warningSummary}`);
     error.statusCode = 409;
     return error;
   };
-  if (!Object.keys(sanitized.patch).length) {
-    // 模型输出整体结构不合法（例如 strategyPatch 是字符串、规则不是数组）：
-    // 与"补丁没有行为差异"分开报，才看得出该修提示词、解析还是规则质量。
-    throw rejectProposal("模型返回的策略补丁未通过白名单校验（结构或类型不合法），已拒绝生成候选");
-  }
-  if (!Object.keys(normalized.patch).length) {
-    throw rejectProposal("模型返回的策略补丁净化后为空（规则可能全是示例、占位符或重复），已拒绝生成候选");
-  }
-  if (!previous && !strategyPatchHasEffect(normalized.patch, champion)) {
-    throw rejectProposal("模型返回的补丁与当前策略一致，没有产生运行时行为差异，已拒绝生成候选");
-  }
+  if (!Object.keys(sanitized.patch).length) throw reject("模型返回的策略补丁未通过白名单校验（结构或类型不合法）");
+  if (!Object.keys(normalized.patch).length) throw reject("模型返回的策略补丁净化后为空（规则可能全是示例、占位符或重复）");
+  if (!previous && !strategyPatchHasEffect(normalized.patch, champion)) throw reject("模型返回的补丁与当前策略一致，没有产生运行时行为差异");
   if (previous) {
     const rules = normalized.patch.prompting?.additionalRules;
-    const existing = champion.strategy?.prompting?.additionalRules || champion.strategy?.additionalRules || [];
+    // 修订继承失败候选的规则列表：只允许相对它增删或修改一条，避免每次回生效版本从零开始。
+    const existing = previous.strategy?.prompting?.additionalRules || previous.strategy?.additionalRules || [];
     const problems = [];
     if (Object.keys(normalized.patch).length !== 1) problems.push(`修订只能包含 prompting 区块（实际：${Object.keys(normalized.patch).join("、")}）`);
     else if (Object.keys(normalized.patch.prompting || {}).length !== 1) problems.push(`修订只能返回 prompting.additionalRules（实际：${Object.keys(normalized.patch.prompting || {}).join("、") || "空"}）`);
-    else if (!isSingleRuleChange(existing, rules)) problems.push(`规则列表必须相对生效版本只增删或修改一条（${existing.length} 条 → ${Array.isArray(rules) ? rules.length : 0} 条）`);
+    else if (!isSingleRuleChange(existing, rules)) problems.push(`规则列表必须相对失败候选只增删或修改一条（${existing.length} 条 → ${Array.isArray(rules) ? rules.length : 0} 条）`);
     else if (new Set(rules).size !== rules.length) problems.push("规则列表存在重复条目");
     if (proposalWarnings.length) problems.push("补丁含被丢弃或修正的字段，修订稿必须只改一条规则");
-    if (problems.length) throw rejectProposal(`修订补丁不合规，已拒绝生成候选：${problems.join("；")}`);
+    if (problems.length) throw reject(`修订补丁不合规：${problems.join("；")}`);
   }
-  const engineChampion = {
-    id: champion.id,
-    version: champion.version,
-    status: champion.status,
-    scope,
-    name: champion.name,
-    description: champion.description,
-    strategy: champion.strategy || {},
-    metadata: previous ? {} : champion.metadata || {}
-  };
+  const base = previous
+    ? { ...previous, scope: context.candidateScope, metadata: {} }
+    : {
+      id: champion.id, version: champion.version, status: champion.status, scope: context.candidateScope,
+      name: champion.name, description: champion.description, strategy: champion.strategy || {}, metadata: champion.metadata || {}
+    };
   const lineage = previous?.metadata?.evaluationRevision;
   const lastRevision = lineage?.championId === champion.id ? lineage : null;
-  const evaluationRevision = previous && {
+  const evaluationRevision = previous && revision ? {
     championId: champion.id,
     previousId: previous.id,
     previousVersion: previous.version,
     jobId: revision.jobId,
     round: revision.round,
-    excludedCaseIds: [...new Set([...(lastRevision?.excludedCaseIds || []), ...revision.holdout.map(item => item.id)])],
-    excludedSources: [...new Set([...(lastRevision?.excludedSources || []), ...revision.holdout.map(item => item.source)])]
-  };
-  const merged = mergeTranslationSkillPatch(engineChampion, {
+    excludedCaseIds: [...new Set([...(lastRevision?.excludedCaseIds || []), ...(revision.holdout || []).map(item => item.id)])],
+    excludedSources: [...new Set([...(lastRevision?.excludedSources || []), ...(revision.holdout || []).map(item => item.source)])]
+  } : null;
+  const merged = mergeTranslationSkillPatch(base, {
     name: proposed.name,
     description: proposed.reason,
     changeReason: proposed.reason,
     strategy: normalized.patch,
-    metadata: { generatedBy: getProviderConfig().model, trainingSources, trainingBuckets, trainingContentType: String(candidateScope.contentType || ""), ...(evaluationRevision ? { evaluationRevision } : {}), ...(proposalWarnings.length ? { sanitization: { warnings: proposalWarnings, sanitizedAt: new Date().toISOString() } } : {}) }
+    metadata: {
+      generatedBy: getProviderConfig().model,
+      trainingSources: context.trainingSources,
+      trainingBuckets: context.trainingBuckets,
+      trainingContentType: String(context.candidateScope.contentType || ""),
+      ...(direction ? { proposalDirection: { id: direction.id, label: direction.label } } : {}),
+      ...(evaluationRevision ? { evaluationRevision } : {}),
+      ...(proposalWarnings.length ? { sanitization: { warnings: proposalWarnings, sanitizedAt: new Date().toISOString() } } : {})
+    }
   });
+  return {
+    direction,
+    name: merged.name,
+    description: merged.description,
+    changeReason: merged.changeReason,
+    version: merged.version,
+    strategy: merged.strategy,
+    metadata: merged.metadata,
+    evidenceIds: context.trainingEvidenceIds,
+    candidateScope: context.candidateScope,
+    warnings: proposalWarnings
+  };
+}
+
+/**
+ * 多方向生成：每个方向调用一次提议模型，返回多个尚未落库的候选。
+ * 修订模式下只生成一个方向，并继承失败候选的规则列表。
+ */
+export async function buildChallengerProposals({ scope, champion, trajectories = [], revision, loadSelected, resolveLayouts, promptVersion = "kami-translation-v1", directions = null } = {}) {
+  const previous = revision?.candidate;
+  const context = await prepareProposal({ scope, champion, trajectories, previous, loadSelected, resolveLayouts, revision });
+  const requested = directions || (previous
+    ? [{ id: "revision", label: "失败项修订", hint: "针对失败报告的退步项，基于失败候选规则列表做单条修改" }]
+    : PROPOSAL_DIRECTIONS);
+  const proposals = [];
+  const errors = [];
+  for (const direction of requested) {
+    try {
+      const proposed = await proposeTranslationSkillWithModel({
+        ...scope,
+        champion: { id: champion.id, name: champion.name, version: champion.version, strategy: champion.strategy },
+        trajectories: context.examples,
+        evaluationFeedback: context.evaluationFeedback,
+        direction
+      });
+      proposals.push(buildProposalFromModel({ proposed, direction, context, champion, previous, revision }));
+    } catch (error) {
+      errors.push({ direction: direction.id, label: direction.label, message: error.message });
+    }
+  }
+  if (!proposals.length) {
+    const error = new Error(`模型返回的候选都不可用：${errors.map(item => `${item.label}：${item.message}`).join("；") || "未知原因"}`);
+    error.statusCode = 409;
+    throw error;
+  }
+  return { proposals, errors, context };
+}
+
+/** 把选定的提案落库为候选；修订仍挂到生效版本下，但策略继承失败候选。 */
+export async function saveChallengerProposal({ scope, champion, previous, promptVersion, proposal, extraMetadata = {} }) {
   if (previous) {
-    if (isDeepStrictEqual(merged.strategy, previous.strategy)) throw new Error("修订稿与失败候选的策略相同，已跳过重复评测");
+    if (isDeepStrictEqual(proposal.strategy, previous.strategy)) throw new Error("修订稿与失败候选的策略相同，已跳过重复评测");
     const [currentChampion, siblings] = await Promise.all([getTranslationSkill(champion.id), listTranslationSkills({ ...scope, limit: 500 })]);
     const currentCandidate = siblings.find(item => item.parentId === champion.id && ["draft", "challenger"].includes(item.status));
-    if (siblings.some(item => item.metadata?.evaluationRevision?.championId === champion.id && isDeepStrictEqual(merged.strategy, item.strategy))) {
+    if (siblings.some(item => item.metadata?.evaluationRevision?.championId === champion.id && isDeepStrictEqual(item.strategy, proposal.strategy))) {
       throw new Error("这份修订策略已经生成过，已跳过重复评测");
     }
     if (currentChampion?.status !== "champion" || currentCandidate?.id !== previous.id) throw new Error("生效版本或候选已更换，请查看当前学习进度");
   }
   return saveTranslationSkill({
-    ...candidateScope,
-    name: merged.name,
-    description: merged.description,
-    changeReason: merged.changeReason,
-    version: merged.version,
+    ...proposal.candidateScope,
+    name: proposal.name,
+    description: proposal.description,
+    changeReason: proposal.changeReason,
+    version: proposal.version,
     parentId: champion.id,
     status: "challenger",
-    strategy: merged.strategy,
-    metadata: merged.metadata,
-    // Every trajectory sent to the proposal model is training evidence. Keep
-    // the complete set so none of it can later leak into the holdout pool.
-    evidenceIds: trainingEvidenceIds,
+    strategy: proposal.strategy,
+    metadata: { ...proposal.metadata, ...extraMetadata },
+    evidenceIds: proposal.evidenceIds,
     promptVersion,
     metrics: {}
+  });
+}
+
+/**
+ * 兼容入口：生成并保存单个候选（首次默认第一个方向，修订则按失败候选改一条）。
+ * 自动学习/手动生成走 server 的多方向+快筛流程，这个入口留给测试与单候选调用。
+ */
+export async function proposeChallengerSkill(args = {}) {
+  const previous = args.revision?.candidate;
+  const directions = args.directions || (previous
+    ? [{ id: "revision", label: "失败项修订", hint: "针对失败报告的退步项，基于失败候选规则列表做单条修改" }]
+    : [PROPOSAL_DIRECTIONS[0]]);
+  const { proposals } = await buildChallengerProposals({ ...args, directions });
+  return saveChallengerProposal({
+    scope: args.scope,
+    champion: args.champion,
+    previous,
+    promptVersion: args.promptVersion || "kami-translation-v1",
+    proposal: proposals[0]
   });
 }
 

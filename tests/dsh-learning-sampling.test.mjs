@@ -15,6 +15,8 @@ test("新机器稿超过一千条后仍从全部人工终稿生成策略、排�
   const calls = [];
   const wb = await createWorkbench({ dataDirectory: join(root, "data"), modelAdapter: async (messages, options) => {
     calls.push(options.requestLabel);
+    // 快筛会用生效版本与候选各翻译训练样本；返回与人工终稿一致的译文让快筛通过。
+    if (options.requestLabel === "翻译") return { content: "终稿" };
     assert.equal(options.requestLabel, "翻译技能复盘");
     const items = JSON.parse(messages.at(-1).content).trajectories;
     assert.equal(items.length, 10);
@@ -51,7 +53,9 @@ test("新机器稿超过一千条后仍从全部人工终稿生成策略、排�
     assert.equal(skill.evidenceIds.length, 10);
     const { evaluation } = await post(`/api/learning/skills/${skill.id}/evaluate`);
     assert.equal(evaluation.sampleCount, 15);
-    assert.deepEqual(calls, ["翻译技能复盘"]);
+    assert.equal(calls.filter((label) => label === "翻译技能复盘").length, 3, "首次按三个方向各提议一次");
+    assert.equal(calls.filter((label) => label === "翻译").length, 40, "快筛：10 条样本 ×（生效版本 + 3 个候选方向）");
+    assert.ok(calls.slice(0, 3).every((label) => label === "翻译技能复盘"));
   } finally {
     await wb.close();
     await close();

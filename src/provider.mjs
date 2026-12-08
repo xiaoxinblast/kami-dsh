@@ -1486,7 +1486,7 @@ export async function reviewEvolutionWithModel({ locale, contentType, domain, qa
   };
 }
 
-export async function proposeTranslationSkillWithModel({ locale, contentType, domain, project = "default", champion, trajectories = [], evaluationFeedback }) {
+export async function proposeTranslationSkillWithModel({ locale, contentType, domain, project = "default", champion, trajectories = [], evaluationFeedback, direction = null }) {
   const compact = trajectories.slice(0, 40).map((item) => {
     const layout = item.lineLayout ?? item.contextPack?.lineLayout;
     const counts = compareBenchmarkStructure(item.source, item.humanDecision?.finalTranslation || item.finalTranslation, layout?.markers, layout?.rules);
@@ -1500,7 +1500,7 @@ export async function proposeTranslationSkillWithModel({ locale, contentType, do
   const messages = [
     {
       role: "system",
-      content: `你是本地化翻译流程改进员。你要根据同一目标语言、语体、领域和项目的真实执行轨迹，只提出一份保守、可评测的“候选翻译技能补丁”。不得更改目标语言或把其他语种规则混入；不得发明轨迹中不存在的问题；术语译法仍由术语库负责，不要把个别术语硬编码进技能。普通换行可按译文自然增减，不从换行数量差异推导错误或学习逐行照搬。重点分析反复出现的准确性、语体、上下文、检索和 QA 修订模式。输出严格 JSON：只使用上面列出的字段；context、qa.enabled 等其他字段当前运行时不会生效，不要输出；示例里的括号文字必须替换成真实规则，照抄示例会被拒绝。 {"name":"候选技能名","reason":"为什么提出该补丁","strategyPatch":{"prompting":{"additionalInstruction":"整体执行指导（换成本项目可执行的内容）","additionalRules":["可执行规则（换成本项目可执行的内容）"]},"retrieval":{"translationMemory":{"limit":5},"qaCases":{"limit":3}},"qa":{"minimumScore":90}},"evidenceIds":["轨迹ID"]}`
+      content: `你是本地化翻译流程改进员。你要根据同一目标语言、语体、领域和项目的真实执行轨迹，只提出一份保守、可评测的“候选翻译技能补丁”。不得更改目标语言或把其他语种规则混入；不得发明轨迹中不存在的问题；术语译法仍由术语库负责，不要把个别术语硬编码进技能。普通换行可按译文自然增减，不从换行数量差异推导错误或学习逐行照搬。重点分析反复出现的准确性、语体、上下文、检索和 QA 修订模式。${direction ? `本轮只聚焦「${direction.label}」方向：${direction.hint}。不要重复其他方向已经覆盖的内容。` : ""}输出严格 JSON：只使用上面列出的字段；context、qa.enabled 等其他字段当前运行时不会生效，不要输出；示例里的括号文字必须替换成真实规则，照抄示例会被拒绝。 {"name":"候选技能名","reason":"为什么提出该补丁","strategyPatch":{"prompting":{"additionalInstruction":"整体执行指导（换成本项目可执行的内容）","additionalRules":["可执行规则（换成本项目可执行的内容）"]},"retrieval":{"translationMemory":{"limit":5},"qaCases":{"limit":3}},"qa":{"minimumScore":90}},"evidenceIds":["轨迹ID"]}`
     },
     ...(evaluationFeedback ? [{ role: "system", content: "上一版候选未通过配对评测。对照两版策略与 structureByRound 的逐轮统计，核对缺失或重复的固定标记、重复断行与项目排版违规；普通换行数量可随译文增减。extraPhysicalBreaksBesideMarker 表示换行标记旁多出实际换行，同一处断行被表达两次。分别判断结构保真和可见措辞回退，用已有训练材料提出定向修改，写明可验证的预期效果。统计只能定位失败表现，不能证明某条策略是根因。不要推测留出句或人工答案。以当前生效策略为基准：每版只增删或修改一条有训练证据支持的规则，其他规则与顺序保持不变；当前生效策略可能没有 additionalRules，此时修订列表只能包含本次新增的一条规则。失败候选的规则列表只用于定位回退项，不得整段继承。strategyPatch 必须是对象，唯一允许的字段是 prompting；prompting 唯一允许的字段是 additionalRules，其值是 JSON 字符串数组（每条是纯文本规则，不要把数组再序列化成字符串，不要附带 additionalInstruction、retrieval、qa 等其他字段）。若没有有训练证据支持的修改，不要编造。引用实际训练轨迹 ID。" }] : []),
     { role: "user", content: JSON.stringify({ locale, contentType, domain, project, champion, trajectories: compact, evaluationFeedback }) }

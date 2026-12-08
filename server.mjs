@@ -69,7 +69,8 @@ import { SETTING_SPECS, TITLE_BRACKET_CHOICES, settingGroups } from "./src/setti
 import { environmentOverrides, getSettings, resetSettings, saveSettings } from "./src/settings-store.mjs";
 import { classifyChange, isNegativeEvidence, positiveEvidenceOnly } from "./src/style-delta.mjs";
 import { NO_STYLE_PROFILE_ID, STYLE_MIN_EVALUATION_SAMPLES, STYLE_PROMOTION_GUARDRAILS, benchmarkStyleVariant, selectStyleHoldout, styleVariant, validateStylePromotionState } from "./src/style-benchmark.mjs";
-import { proposeChallengerFromGateReview, proposeChallengerSkill, selectProposalTrajectories } from "./src/skill-proposal.mjs";
+import { buildChallengerProposals, proposeChallengerFromGateReview, saveChallengerProposal, selectProposalTrajectories } from "./src/skill-proposal.mjs";
+import { PROPOSAL_DIRECTIONS, SCREENING_LIMITS, evaluateScreeningMetrics, rankScreenedCandidates, selectScreeningCases, summarizeScreening } from "./src/proposal-planning.mjs";
 import { checkFactSchema, detectDeliveryContext, extractFactSchema } from "./src/fact-schema.mjs";
 import { applyProjectQaPolicy, projectRuleMetadata } from "./src/project-config.mjs";
 import { assessTranslationRisk, decideQualityRoute, qualityThresholdForRisk, selectTranslationRoute, TRANSLATION_ROUTES } from "./src/translation-routing.mjs";
@@ -6792,7 +6793,8 @@ async function apiHandler(req, res, url) {
     const champion = await ensureChampionTranslationSkill(scope);
     const trajectories = await listLearningSampleIndex(scope);
     // 手动与自动提议共用同一实现，保证轨迹筛选、补丁合并与证据隔离完全一致。
-    const skill = await proposeChallengerSkill({ scope, champion, trajectories, loadSelected: loadLearningSampleDetails, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION });
+    const generated = await proposeBestChallenger({ scope, champion, trajectories, loadSelected: loadLearningSampleDetails, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION });
+    const skill = generated.skill;
     // 手动成功也要刷新自动提议的记账：否则卡片上会一直挂着"上次自动提议失败"的旧报错，
     // 而候选其实已经生成出来了。（失败只由自动链路记录，这里只负责清掉它。）
     const acceptedCount = trajectories.filter(isCompletedHumanFinal).length;
@@ -6812,7 +6814,7 @@ async function apiHandler(req, res, url) {
     // 新候选生成后就让门禁跟上：否则候选会一直挂着"尚未跑过门禁"，等人去点。
     triggerQualityGateRefresh(scope, { reason: "candidate-created" });
     triggerAutoProposal(scope);
-    return json(res, 201, { skill, candidate: skill });
+    return json(res, 201, { skill, candidate: skill, screening: generated.screening, message: `已生成候选：${summarizeScreening(generated.screening) || "快筛通过"}` });
   }
   if (req.method === "POST" && url.pathname === "/api/learning/continue-revision") {
     const body = await readJsonBody(req), scope = learningScope(body);
@@ -9850,7 +9852,7 @@ const autoProposer = createAutoProposer({
     },
     listTrajectories: listLearningSampleIndex,
     selectTrajectories: (trajectories) => selectProposalTrajectories(trajectories),
-    propose: ({ scope, champion, trajectories }) => proposeChallengerSkill({ scope, champion, trajectories, loadSelected: loadLearningSampleDetails, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION }),
+    propose: async ({ scope, champion, trajectories }) => (await proposeBestChallenger({ scope, champion, trajectories, loadSelected: loadLearningSampleDetails, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION })).skill,
     recordMetadata: async (championId, existingMetadata, autoPropose) => {
       try {
         await updateTranslationSkill(championId, { metadata: { ...(existingMetadata || {}), autoPropose } });
@@ -9881,7 +9883,7 @@ const createProjectLearningAutomation = () => createLearningAutomation({ deps: {
     const training = await Promise.all((candidate.evidenceIds || []).map((id) => getLearningTrajectory(id)));
     const trajectories = training.filter((item) => item && item.project === scope.project && item.locale === scope.locale);
     const report = { ...job.result.report, structure: await evaluationJobs.structureFeedback(job.jobId) };
-    return proposeChallengerSkill({ scope, champion, trajectories, revision: { candidate, report, holdout: evaluationJobs.holdoutCases(job.jobId), jobId: job.jobId, round }, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION });
+    return (await proposeBestChallenger({ scope, champion, trajectories, revision: { candidate, report, holdout: evaluationJobs.holdoutCases(job.jobId), jobId: job.jobId, round }, loadSelected: loadLearningSampleDetails, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION })).skill;
   },
   evaluate: async (candidate) => (await startSkillEvaluation(candidate.id)).value,
   resume: (id) => evaluationJobs.resume(id),
@@ -10370,4 +10372,95 @@ async function importReviewTm({ projectId, locale = "zh-CN", files = [], library
   return { ...summary, dryRun: false, library: { id: master.id, name: master.name, role: master.role }, written, linked, updated, unchanged, failures: failures.slice(0, 50) };
 }
 
-export { apiHandler, disposeEmbeddedWorkbench, startLearningServices, getBatchRun as getBatchRunForWorkspace, importBatchReview, importReviewTm, refreshGoldSet, syncQualityAssets };
+/**
+ * 候选快筛：在少量训练样本上比较生效版本与各方向候选，淘汰明显更差的。
+ * 只做粗筛（硬错误/编辑距离/QA），不做显著性判断；完整配对评测仍走评测任务。
+ */
+async function screenChallengerProposals({ scope, champion, proposals = [], cases = [], resolveLayouts = learningLineLayouts }) {
+  const screeningCases = (Array.isArray(cases) ? cases : []).slice(0, SCREENING_LIMITS.maxCases);
+  if (!screeningCases.length) return { cases: 0, champion: null, candidates: [], chosen: null };
+  const snapshot = await createBenchmarkSnapshot(
+    scope,
+    screeningCases.map((item) => ({ id: item.id, source: item.source })),
+    { promptVersion: TRANSLATION_PROMPT_VERSION, resolveLayouts }
+  );
+  const runVariant = async (skill) => {
+    const samples = [];
+    for (const item of screeningCases) {
+      try {
+        const benchmark = await benchmarkTranslationSkill(skill, { id: item.id, source: item.source }, { snapshot, skipAiQa: true });
+        samples.push({
+          caseId: item.id,
+          editDistance: normalizedEditDistance(benchmark.translation, item.humanFinal),
+          qaScore: Number.isFinite(Number(benchmark.qaScore)) ? Number(benchmark.qaScore) : null,
+          hardErrorCount: Number(benchmark.hardErrorCount) || 0
+        });
+      } catch (error) {
+        samples.push({ caseId: item.id, editDistance: null, qaScore: null, hardErrorCount: 1, error: error.message });
+      }
+    }
+    return { samples };
+  };
+  const championRun = await runVariant(champion);
+  const candidates = [];
+  for (const proposal of proposals) {
+    const variant = {
+      id: `screening:${proposal.direction?.id || "candidate"}`,
+      name: proposal.name,
+      scope: proposal.candidateScope,
+      strategy: proposal.strategy
+    };
+    const run = await runVariant(variant);
+    const evaluated = evaluateScreeningMetrics({ champion: championRun, candidate: run });
+    candidates.push({
+      direction: proposal.direction?.id || "",
+      directionLabel: proposal.direction?.label || "",
+      passed: evaluated.passed,
+      failures: evaluated.failures,
+      score: evaluated.score,
+      metrics: evaluated.metrics,
+      proposal
+    });
+  }
+  return { cases: screeningCases.length, champion: championRun, candidates, chosen: rankScreenedCandidates(candidates) };
+}
+
+/**
+ * 多方向生成 → 快筛 → 只把最好的一个落库。快筛全部淘汰时抛错，
+ * 自动学习会把它记成 blocked（可手动继续），而不是花完整评测的调用。
+ */
+async function proposeBestChallenger({ scope, champion, trajectories = [], revision, loadSelected, resolveLayouts = learningLineLayouts, promptVersion }) {
+  const previous = revision?.candidate;
+  const { proposals, context } = await buildChallengerProposals({
+    scope, champion, trajectories, revision, loadSelected, resolveLayouts, promptVersion,
+    directions: previous ? null : PROPOSAL_DIRECTIONS
+  });
+  const screening = await screenChallengerProposals({
+    scope, champion, proposals, resolveLayouts,
+    cases: selectScreeningCases(context.usable, { limit: SCREENING_LIMITS.maxCases })
+  });
+  if (!screening.chosen) {
+    const detail = screening.candidates.map((item) => `${item.directionLabel || item.direction}${item.passed ? "通过" : `淘汰（${(item.failures || []).map(failure => failure.message).join("、")}）`}`).join("；");
+    const error = new Error(`候选快筛未通过：${detail || "没有可评测的候选"}`);
+    error.statusCode = 409;
+    error.screening = screening;
+    throw error;
+  }
+  const chosen = screening.chosen;
+  const skill = await saveChallengerProposal({
+    scope, champion, previous, promptVersion,
+    proposal: chosen.proposal,
+    extraMetadata: {
+      screening: {
+        passed: chosen.passed,
+        score: chosen.score,
+        cases: screening.cases,
+        metrics: chosen.metrics,
+        directions: screening.candidates.map(({ direction, directionLabel, passed, score }) => ({ direction, directionLabel, passed, score }))
+      }
+    }
+  });
+  return { skill, screening };
+}
+
+export { apiHandler, disposeEmbeddedWorkbench, startLearningServices, getBatchRun as getBatchRunForWorkspace, importBatchReview, importReviewTm, proposeBestChallenger, refreshGoldSet, syncQualityAssets };
