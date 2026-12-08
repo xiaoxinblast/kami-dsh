@@ -40,37 +40,50 @@ export const SCREENING_LIMITS = Object.freeze({
  * 从训练轨迹里挑快筛样本：按语体/来源文件轮转，避免只拿同一类句子。
  * 返回 { id, source, humanFinal, contentType } 列表。
  */
-export function selectScreeningCases(trajectories = [], { limit = SCREENING_LIMITS.maxCases } = {}) {
-  // 只用人工采纳终稿，和候选训练/评测口径一致；机器稿不能用来快筛。
+export function selectScreeningCases(trajectories = [], { limit = SCREENING_LIMITS.maxCases, priorityIds = [] } = {}) {
+  // 只用人否决过的终稿，和候选训练/评测口径一致；机器稿不能用来快筛。
   const usable = (Array.isArray(trajectories) ? trajectories : []).filter((item) => item
     && String(item.source || "").trim()
     && item.humanDecision?.accepted === true
     && String(item.humanDecision?.finalTranslation || "").trim());
+  const toCase = (item) => ({
+    id: String(item.id || ""),
+    source: String(item.source),
+    humanFinal: String(item.humanDecision.finalTranslation),
+    contentType: String(item.contentType || item.contextPack?.contentType || "general")
+  });
+  const byId = new Map(usable.map((item) => [String(item.id || ""), item]));
+  const picked = [];
+  const used = new Set();
+  const priority = new Set((Array.isArray(priorityIds) ? priorityIds : []).map(String));
+  const pick = (item) => {
+    if (!item || picked.length >= Math.max(1, limit)) return;
+    const id = String(item.id || "");
+    if (used.has(id)) return;
+    used.add(id);
+    picked.push({ ...toCase(item), ...(priority.has(id) ? { focus: true } : {}) });
+  };
+  // 失败案例优先，保证快筛能直接观察到候选有没有修好它们（按传入顺序）。
+  for (const id of priorityIds) pick(byId.get(String(id)));
+  // 其余按语体轮转补足，同一原文只取一次。
+  const seenSources = new Set(picked.map((item) => item.source.replace(/\s+/gu, " ").trim()));
   const groups = new Map();
-  const seen = new Set();
   for (const item of usable) {
+    if (used.has(String(item.id || ""))) continue;
     const sourceKey = String(item.source).replace(/\s+/gu, " ").trim();
-    if (seen.has(sourceKey)) continue;
-    seen.add(sourceKey);
+    if (seenSources.has(sourceKey)) continue;
+    seenSources.add(sourceKey);
     const bucket = String(item.contentType || item.contextPack?.contentType || "general");
-    const group = groups.get(bucket) || [];
-    group.push(item);
-    groups.set(bucket, group);
+    if (!groups.has(bucket)) groups.set(bucket, []);
+    groups.get(bucket).push(item);
   }
   const queues = [...groups.values()];
-  const picked = [];
   let index = 0;
   while (picked.length < Math.max(1, limit) && queues.some((queue) => queue.length > index)) {
     for (const queue of queues) {
-      if (picked.length >= limit) break;
+      if (picked.length >= Math.max(1, limit)) break;
       if (queue.length <= index) continue;
-      const item = queue[index];
-      picked.push({
-        id: String(item.id || ""),
-        source: String(item.source),
-        humanFinal: String(item.humanDecision.finalTranslation),
-        contentType: String(item.contentType || item.contextPack?.contentType || "general")
-      });
+      pick(queue[index]);
     }
     index += 1;
   }
@@ -86,7 +99,7 @@ function average(values) {
  * 用 champion 与候选在相同快筛样本上的指标做淘汰判断。
  * 这里只追求"别把明显更差的候选送进完整评测"，不做显著性判断。
  */
-export function evaluateScreeningMetrics({ champion = null, candidate = null } = {}) {
+export function evaluateScreeningMetrics({ champion = null, candidate = null, focusIds = [] } = {}) {
   const championSamples = Array.isArray(champion?.samples) ? champion.samples : [];
   const candidateSamples = Array.isArray(candidate?.samples) ? candidate.samples : [];
   const failures = [];
@@ -119,6 +132,30 @@ export function evaluateScreeningMetrics({ champion = null, candidate = null } =
   if (qaDelta !== null && qaDelta < -SCREENING_LIMITS.maxQaDrop) {
     failures.push({ code: "qa_score", message: `快筛 QA 分比生效版本低 ${Math.abs(qaDelta).toFixed(1)} 分` });
   }
+  // 失败案例单独统计：候选如果只让平均分好看、却修不好这些真实失败点，不算有针对性。
+  let focus = null;
+  const focusSet = new Set((Array.isArray(focusIds) ? focusIds : []).map(String));
+  if (focusSet.size) {
+    const pairs = [];
+    for (const sample of championSamples) {
+      const id = String(sample.caseId || "");
+      if (!focusSet.has(id)) continue;
+      const other = candidateSamples.find((item) => String(item.caseId || "") === id);
+      if (other) pairs.push({ champion: sample, candidate: other });
+    }
+    if (pairs.length) {
+      const championFocusEdit = average(pairs.map((pair) => pair.champion.editDistance));
+      const candidateFocusEdit = average(pairs.map((pair) => pair.candidate.editDistance));
+      focus = {
+        cases: pairs.length,
+        championEditDistance: championFocusEdit,
+        candidateEditDistance: candidateFocusEdit,
+        delta: championFocusEdit !== null && candidateFocusEdit !== null ? candidateFocusEdit - championFocusEdit : null,
+        improved: pairs.filter((pair) => Number(pair.candidate.editDistance) < Number(pair.champion.editDistance) - 0.005).length,
+        regressed: pairs.filter((pair) => Number(pair.candidate.editDistance) > Number(pair.champion.editDistance) + 0.02).length
+      };
+    }
+  }
   // 分数用于在都通过的候选里挑"最快变好"的那个：编辑距离优先，QA 次之。
   const score = (editDelta !== null ? -editDelta : 0) * 100 + (qaDelta !== null ? qaDelta : 0) * 0.1;
   return {
@@ -129,7 +166,8 @@ export function evaluateScreeningMetrics({ champion = null, candidate = null } =
       cases: championSamples.length,
       champion: { editDistance: championEdit, qaScore: championQa, hardErrors: championHard },
       candidate: { editDistance: candidateEdit, qaScore: candidateQa, hardErrors: candidateHard },
-      delta: { editDistance: editDelta, qaScore: qaDelta, hardErrors: hardDelta }
+      delta: { editDistance: editDelta, qaScore: qaDelta, hardErrors: hardDelta },
+      ...(focus ? { focus } : {})
     }
   };
 }
@@ -138,7 +176,12 @@ export function evaluateScreeningMetrics({ champion = null, candidate = null } =
 export function rankScreenedCandidates(candidates = []) {
   const passed = (Array.isArray(candidates) ? candidates : []).filter((item) => item?.passed === true);
   const pool = passed.length ? passed : [];
-  return pool.sort((left, right) => (Number(right.score) || 0) - (Number(left.score) || 0))[0] || null;
+  // 优先选"真正修好了失败案例"的候选，再按总体分数。
+  return pool.sort((left, right) => {
+    const leftFocus = Number(left.metrics?.focus?.improved) || 0;
+    const rightFocus = Number(right.metrics?.focus?.improved) || 0;
+    return rightFocus - leftFocus || (Number(right.score) || 0) - (Number(left.score) || 0);
+  })[0] || null;
 }
 
 /** 给自动化消息/界面用的摘要文本。 */

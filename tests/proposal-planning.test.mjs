@@ -64,3 +64,27 @@ test("快筛摘要说明每个方向的通过/淘汰", () => {
   assert.match(text, /上下文与指代通过/);
   assert.match(text, /中文语序与自然度淘汰/);
 });
+
+test("失败案例优先进入快筛样本，并按修复数量择优", () => {
+  const trajectories = [
+    trajectory("a", "原文A", "dialogue", "终稿A"),
+    trajectory("b", "原文B", "dialogue", "终稿B"),
+    trajectory("c", "原文C", "ui", "终稿C")
+  ];
+  const cases = selectScreeningCases(trajectories, { limit: 3, priorityIds: ["c", "a"] });
+  assert.equal(cases[0].id, "c");
+  assert.equal(cases[0].focus, true);
+  assert.equal(cases[1].id, "a");
+  assert.equal(cases[1].focus, true);
+  assert.equal(cases[2].id, "b");
+  assert.ok(!cases[2].focus);
+
+  const champion = { samples: [{ caseId: "c", editDistance: 0.4, qaScore: 90, hardErrorCount: 0 }, { caseId: "a", editDistance: 0.3, qaScore: 90, hardErrorCount: 0 }] };
+  const candidate = { samples: [{ caseId: "c", editDistance: 0.2, qaScore: 90, hardErrorCount: 0 }, { caseId: "a", editDistance: 0.31, qaScore: 90, hardErrorCount: 0 }] };
+  const evaluated = evaluateScreeningMetrics({ champion, candidate, focusIds: ["c", "a"] });
+  assert.equal(evaluated.metrics.focus.cases, 2);
+  assert.equal(evaluated.metrics.focus.improved, 1, "修好一个失败案例算一个改善");
+  const other = { direction: "other", passed: true, score: evaluated.score + 10, metrics: { focus: { improved: 0 } } };
+  const chosen = rankScreenedCandidates([{ direction: "targeted", passed: true, score: evaluated.score, metrics: evaluated.metrics }, other]);
+  assert.equal(chosen.direction, "targeted", "同样通过快筛时优先选修好失败案例的候选");
+});

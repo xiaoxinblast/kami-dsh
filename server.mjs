@@ -10465,7 +10465,7 @@ async function importReviewTm({ projectId, locale = "zh-CN", files = [], library
  * 候选快筛：在少量训练样本上比较生效版本与各方向候选，淘汰明显更差的。
  * 只做粗筛（硬错误/编辑距离/QA），不做显著性判断；完整配对评测仍走评测任务。
  */
-async function screenChallengerProposals({ scope, champion, proposals = [], cases = [], resolveLayouts = learningLineLayouts }) {
+async function screenChallengerProposals({ scope, champion, proposals = [], cases = [], resolveLayouts = learningLineLayouts, focusCases = [] }) {
   const screeningCases = (Array.isArray(cases) ? cases : []).slice(0, SCREENING_LIMITS.maxCases);
   if (!screeningCases.length) return { cases: 0, champion: null, candidates: [], chosen: null };
   const snapshot = await createBenchmarkSnapshot(
@@ -10500,7 +10500,7 @@ async function screenChallengerProposals({ scope, champion, proposals = [], case
       strategy: proposal.strategy
     };
     const run = await runVariant(variant);
-    const evaluated = evaluateScreeningMetrics({ champion: championRun, candidate: run });
+    const evaluated = evaluateScreeningMetrics({ champion: championRun, candidate: run, focusIds: (focusCases || []).map((item) => item.id) });
     candidates.push({
       direction: proposal.direction?.id || "",
       directionLabel: proposal.direction?.label || "",
@@ -10528,7 +10528,11 @@ async function proposeBestChallenger({ scope, champion, trajectories = [], revis
   // 既慢又贵；完整评测仍会做排版核对。
   const screening = await screenChallengerProposals({
     scope, champion, proposals, resolveLayouts: async () => ({}),
-    cases: selectScreeningCases(context.usable, { limit: SCREENING_LIMITS.maxCases })
+    focusCases: context.focusCases,
+    cases: selectScreeningCases(context.usable, {
+      limit: SCREENING_LIMITS.maxCases,
+      priorityIds: (context.focusCases || []).map((item) => item.id)
+    })
   });
   if (!screening.chosen) {
     const detail = screening.candidates.map((item) => `${item.directionLabel || item.direction}${item.passed ? "通过" : `淘汰（${(item.failures || []).map(failure => failure.message).join("、")}）`}`).join("；");
@@ -10547,6 +10551,7 @@ async function proposeBestChallenger({ scope, champion, trajectories = [], revis
         score: chosen.score,
         cases: screening.cases,
         metrics: chosen.metrics,
+        focus: chosen.metrics?.focus || null,
         directions: screening.candidates.map(({ direction, directionLabel, passed, score }) => ({ direction, directionLabel, passed, score }))
       }
     }

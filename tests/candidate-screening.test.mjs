@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { createWorkbench } from "../dsh/workbench.mjs";
 import { listLearningTrajectories, listTranslationSkills, saveLearningTrajectory, saveTranslationSkill } from "../src/store.mjs";
 
+
 function proposalAdapter() {
   return async (messages) => {
     const text = JSON.stringify(messages);
+    (globalThis.__proposalMessages ||= []).push(text);
     if (text.includes("翻译流程改进员") || text.includes("候选翻译技能补丁")) {
       return { content: JSON.stringify({
         name: "快筛测试候选",
@@ -60,6 +62,10 @@ test("多方向候选生成后先快筛，只把通过的一个落库", async ()
     assert.ok(result.screening.chosen);
     assert.equal(result.skill.metadata.screening.cases, 6);
     assert.ok(result.skill.metadata.proposalDirection?.id);
+    assert.ok(result.skill.metadata.screening.focus, "快筛应带上失败案例修复统计");
+    assert.ok(result.skill.metadata.screening.focus.cases > 0);
+    const proposalText = (globalThis.__proposalMessages || []).join("\n");
+    assert.match(proposalText, /失败案例|focusCases/u, "提议提示词应包含训练失败案例");
   } finally {
     await workbench.close();
     await rm(directory, { recursive: true, force: true });

@@ -54,7 +54,7 @@ test("学习中心候选卡可以删除候选，生效版本不显示删除按�
     const projectId = state.project.id;
     const scope = { locale: "zh-CN", contentType: "dialogue", domain: "game", project: projectId };
     const champion = await withRuntimeCall({ dataDirectory: join(directory, "data") }, () => saveTranslationSkill({ ...scope, name: "生效版本", status: "champion", version: 1, strategy: {} }));
-    const candidate = await withRuntimeCall({ dataDirectory: join(directory, "data") }, () => saveTranslationSkill({ ...scope, parentId: champion.id, name: "待删候选", status: "challenger", version: 2, strategy: { prompting: { additionalRules: ["测试规则"] } }, evidenceIds: [], metadata: { proposalDirection: { id: "context", label: "上下文与指代" }, screening: { cases: 10, directions: [{ direction: "context", passed: true }, { direction: "fluency", passed: false }, { direction: "retrieval", passed: false }] } } }));
+    const candidate = await withRuntimeCall({ dataDirectory: join(directory, "data") }, () => saveTranslationSkill({ ...scope, parentId: champion.id, name: "待删候选", status: "challenger", version: 2, strategy: { prompting: { additionalRules: ["测试规则"] } }, evidenceIds: [], metadata: { proposalDirection: { id: "context", label: "上下文与指代" }, screening: { cases: 10, focus: { cases: 3, improved: 2 }, directions: [{ direction: "context", passed: true }, { direction: "fluency", passed: false }, { direction: "retrieval", passed: false }] } } }));
     const page = await browser.newPage({ viewport: { width: 1100, height: 1100 } });
     const errors = [], dialogs = [];
     page.on("pageerror", (error) => errors.push(error.message));

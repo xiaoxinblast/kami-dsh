@@ -5,7 +5,7 @@ import { EVALUATION_POLICY_VERSION } from "./evaluation-policy.mjs";
  * selection, model proposal, patch merge and persistence.
  */
 
-import { collectTrainingEvidenceIds, learningSourceKey, mergeTranslationSkillPatch } from "./learning-engine.mjs";
+import { collectTrainingEvidenceIds, learningSourceKey, mergeTranslationSkillPatch, normalizedEditDistance } from "./learning-engine.mjs";
 import { getProviderConfig, proposeSkillPatchFromGateReview, proposeTranslationSkillWithModel } from "./provider.mjs";
 import { getTranslationSkill, listTranslationSkills, saveTranslationSkill } from "./store.mjs";
 import { PROPOSAL_DIRECTIONS } from "./proposal-planning.mjs";
@@ -159,9 +159,22 @@ async function prepareProposal({ scope, champion, trajectories = [], previous, l
     // Older line-count metrics used strict source parity. Only the recomputed summary can diagnose those samples.
     metrics: (revision.report?.metrics || []).filter(metric => revision.report?.reproducibility?.policyVersion === EVALUATION_POLICY_VERSION || !["firstLineBreakErrors", "finalLineBreakErrors"].includes(metric.key)).map(({ key, champion, candidate, delta }) => ({ key, champion, candidate, delta }))
   } : null;
+  // 训练集中当前策略明显译不好的句子：给候选生成一个明确的靶子，而不是泛泛提规则。
+  const focusCases = usable
+    .map((item) => {
+      const machine = String(item.initialTranslation || item.humanDecision?.machineTranslation || "").trim();
+      const final = String(item.humanDecision?.finalTranslation || item.finalTranslation || "").trim();
+      if (!machine || !final) return null;
+      const distance = normalizedEditDistance(machine, final);
+      if (!Number.isFinite(distance) || distance < 0.15) return null;
+      return { id: String(item.id || ""), source: String(item.source || ""), machine, final, distance: Number(distance.toFixed(3)) };
+    })
+    .filter(Boolean)
+    .sort((left, right) => right.distance - left.distance)
+    .slice(0, 4);
   const layouts = resolveLayouts ? await resolveLayouts(scope, usable) : {};
   const examples = usable.map(item => layouts[item.id] ? { ...item, lineLayout: layouts[item.id] } : item);
-  return { previous, usable, examples, trainingBuckets, candidateScope, trainingEvidenceIds, trainingSources, evaluationFeedback };
+  return { previous, usable, examples, trainingBuckets, candidateScope, trainingEvidenceIds, trainingSources, evaluationFeedback, focusCases };
 }
 
 /** 校验并合并单个方向的模型输出；无效时抛出带原因的错误。 */
@@ -220,6 +233,7 @@ function buildProposalFromModel({ proposed, direction, context, champion, previo
       trainingBuckets: context.trainingBuckets,
       trainingContentType: String(context.candidateScope.contentType || ""),
       ...(direction ? { proposalDirection: { id: direction.id, label: direction.label } } : {}),
+      ...(context.focusCases?.length ? { trainingFocus: { ids: context.focusCases.map((item) => item.id), count: context.focusCases.length } } : {}),
       ...(evaluationRevision ? { evaluationRevision } : {}),
       ...(proposalWarnings.length ? { sanitization: { warnings: proposalWarnings, sanitizedAt: new Date().toISOString() } } : {})
     }
@@ -257,6 +271,7 @@ export async function buildChallengerProposals({ scope, champion, trajectories =
         champion: { id: champion.id, name: champion.name, version: champion.version, strategy: champion.strategy },
         trajectories: context.examples,
         evaluationFeedback: context.evaluationFeedback,
+        focusCases: context.focusCases,
         direction
       });
       proposals.push(buildProposalFromModel({ proposed, direction, context, champion, previous, revision }));
