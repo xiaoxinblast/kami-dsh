@@ -159,7 +159,14 @@ test("关联人工 MQXLIFF 终稿同步完整 TM、原批次学习差异及人�
     assert.equal(evidence.items[0].finalTranslation, "请使用星屑晶石。");
     const foreignBatch = await workbench.invoke({ path: `/api/learning/evidence?${new URLSearchParams({ ...scope, batchId: "other-batch", kind: "accepted" })}` }, context);
     assert.equal(foreignBatch.total, 0);
-    const { skill } = await workbench.invoke({ path: "/api/learning/skills/generate", method: "POST", body: scope }, context);
+    const started = await workbench.invoke({ path: "/api/learning/skills/generate", method: "POST", body: scope }, context);
+    let generateJob = started.job, generateDeadline = Date.now() + 30000;
+    while (!["completed", "failed"].includes(generateJob.status) && Date.now() < generateDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      ({ job: generateJob } = await workbench.invoke({ path: `/api/learning/skills/generate-jobs/${started.job.id}`, method: "GET" }, context));
+    }
+    assert.equal(generateJob.status, "completed", generateJob.error?.message);
+    const skill = generateJob.result.skill;
     assert.equal(skill.parentId, overview.champion.id);
     assert.equal(skill.status, "challenger");
     assert.equal(skill.evidenceIds.length, 2);

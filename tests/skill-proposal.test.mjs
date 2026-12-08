@@ -165,7 +165,7 @@ test("手动生成成功会清掉自动提议的失败记录，并标明来源�
     readFile(new URL("../server.mjs", import.meta.url), "utf8"),
     readFile(new URL("../public/app.js", import.meta.url), "utf8")
   ]);
-  const route = server.slice(server.indexOf('url.pathname === "/api/learning/skills/generate"'), server.indexOf('url.pathname.startsWith("/api/learning/skills/")'));
+  const route = server.slice(server.indexOf("function startProposalJob("), server.indexOf('if (req.method === "POST" && url.pathname === "/api/learning/skills/generate")'));
   assert.match(route, /lastError: "",/u, "手动成功要清掉 lastError");
   assert.match(route, /lastSource: "manual"/u, "要标明这次是手动生成");
   assert.match(route, /await updateTranslationSkill\(champion\.id, \{/u);

@@ -36,7 +36,15 @@ test("学习入口将同类换行规则冻结给两侧；人工合行可学习�
       final_translation: "下雨了。走吧。", human_decision: { accepted: true, finalTranslation: "下雨了。走吧。" },
       context_pack: i % 2 ? { lineLayout: { markers: [], rules } } : {}
     })) });
-    const { skill } = await post("/api/learning/skills/generate", scope);
+    const started = await post("/api/learning/skills/generate", scope);
+    let generateJob = started.job;
+    const generateDeadline = Date.now() + 30000;
+    while (!["completed", "failed"].includes(generateJob.status) && Date.now() < generateDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      ({ job: generateJob } = await wb.invoke({ path: `/api/learning/skills/generate-jobs/${started.job.id}`, method: "GET" }, context));
+    }
+    assert.equal(generateJob.status, "completed", generateJob.error?.message);
+    const skill = generateJob.result.skill;
     const { jobId } = await post("/api/learning/skills/" + skill.id + "/evaluate", scope);
     let job;
     const deadline = Date.now() + 15000;

@@ -49,7 +49,15 @@ test("新机器稿超过一千条后仍从全部人工终稿生成策略、排�
     assert.equal((await evidence({ batchId: "", search: "其他项目" })).total, 0);
     assert.equal((await evidence({ skillId: "unknown-skill" })).total, 0);
     const post = path => wb.invoke({ path, method: "POST", body: scope }, context);
-    const { skill } = await post("/api/learning/skills/generate");
+    const started = await post("/api/learning/skills/generate");
+    let generateJob = started.job;
+    const generateDeadline = Date.now() + 30000;
+    while (!["completed", "failed"].includes(generateJob.status) && Date.now() < generateDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      ({ job: generateJob } = await wb.invoke({ path: `/api/learning/skills/generate-jobs/${started.job.id}`, method: "GET" }, context));
+    }
+    assert.equal(generateJob.status, "completed", generateJob.error?.message);
+    const skill = generateJob.result.skill;
     assert.equal(skill.evidenceIds.length, 10);
     const { evaluation } = await post(`/api/learning/skills/${skill.id}/evaluate`);
     assert.equal(evaluation.sampleCount, 15);

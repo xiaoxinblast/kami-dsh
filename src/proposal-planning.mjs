@@ -94,6 +94,13 @@ export function evaluateScreeningMetrics({ champion = null, candidate = null } =
     failures.push({ code: "screening_incomplete", message: "快筛样本没有成对跑完" });
     return { passed: false, failures, score: null, metrics: null };
   }
+  // 翻译失败/返回空值的样本不能当作与生效版本持平：否则模型调用失败会被误判为通过。
+  const failedSample = [...championSamples, ...candidateSamples].find((item) => !Number.isFinite(item.editDistance) || item.error);
+  if (failedSample) {
+    const reason = failedSample.error ? `（${String(failedSample.error).slice(0, 160)}）` : "";
+    failures.push({ code: "screening_incomplete", message: `快筛样本没有全部成功翻译${reason}` });
+    return { passed: false, failures, score: null, metrics: null };
+  }
   const championEdit = average(championSamples.map((item) => item.editDistance));
   const candidateEdit = average(candidateSamples.map((item) => item.editDistance));
   const championQa = average(championSamples.map((item) => item.qaScore));

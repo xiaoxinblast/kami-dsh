@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWorkbench } from "../dsh/workbench.mjs";
-import { listLearningTrajectories, saveLearningTrajectory, saveTranslationSkill } from "../src/store.mjs";
+import { listLearningTrajectories, listTranslationSkills, saveLearningTrajectory, saveTranslationSkill } from "../src/store.mjs";
 
 function proposalAdapter() {
   return async (messages) => {
@@ -97,6 +97,69 @@ test("三个方向的候选都明显更差时快筛全部淘汰，不落库、�
     const { listTranslationSkills } = await import("../src/store.mjs");
     const skills = await listTranslationSkills({ ...scope, limit: 50 });
     assert.equal(skills.filter((item) => item.status === "challenger").length, 0, "被快筛淘汰的候选不应落库");
+  } finally {
+    await workbench.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+async function waitProposalJob(workbench, jobId) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const { job } = await workbench.invoke({ path: `/api/learning/skills/generate-jobs/${jobId}`, method: "GET" }, { human: true });
+    if (["completed", "failed"].includes(job.status)) return job;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("候选生成任务没有在 30 秒内结束");
+}
+
+test("生成候选改为后台任务：轮询完成后才落库，重复提交复用同一个任务", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kami-proposal-job-"));
+  const { workbench, scope, champion, trajectories } = await setup(directory);
+  try {
+    const started = await workbench.invoke({ path: "/api/learning/skills/generate", method: "POST", body: scope }, { human: true });
+    assert.ok(started.job?.id, "生成接口应立即返回任务号");
+    assert.ok(["queued", "running"].includes(started.job.status));
+    const again = await workbench.invoke({ path: "/api/learning/skills/generate", method: "POST", body: scope }, { human: true });
+    assert.equal(again.job.id, started.job.id, "同一范围正在生成时不重复排队");
+    const job = await waitProposalJob(workbench, started.job.id);
+    assert.equal(job.status, "completed", job.error?.message);
+    assert.equal(job.stage, "completed");
+    assert.ok(job.result?.skill?.id);
+    assert.equal(job.result.skill.parentId, champion.id);
+    const saved = await listTranslationSkills({ ...scope, limit: 50 });
+    assert.equal(saved.filter((item) => item.status === "challenger").length, 1);
+  } finally {
+    await workbench.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("模型余额不足时生成任务失败，并给出中文提示", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kami-proposal-job-fail-"));
+  await mkdir(directory, { recursive: true });
+  const modelAdapter = async (messages, options) => {
+    if (options?.requestLabel === "翻译技能复盘") {
+      const { trajectories } = JSON.parse(messages.at(-1).content);
+      return { content: JSON.stringify({ name: "候选", reason: "测试", strategyPatch: { prompting: { additionalRules: ["按上下文判断指代"] } }, evidenceIds: trajectories.map((item) => item.id) }) };
+    }
+    throw new Error("Insufficient Balance (request_id: test)");
+  };
+  const workbench = await createWorkbench({ dataDirectory: join(directory, "data"), modelAdapter });
+  const { project } = await workbench.invoke({ path: "/api/projects", method: "POST", body: { name: "余额不足" } }, { human: true });
+  const scope = { locale: "zh-CN", project: project.id, contentType: "dialogue", domain: "game" };
+  try {
+    await saveTranslationSkill({ ...scope, name: "生效版本", status: "champion", version: 1, strategy: {} });
+    for (let index = 0; index < 6; index += 1) {
+      const trajectory = await saveLearningTrajectory({ ...scope, id: `t-${index}`, source: `原文${index}`, initialTranslation: `机器${index}`, finalTranslation: `人工译文${index}`, status: "completed", contextPack: { entryKey: `CTX_${index}` }, assetRefs: {}, events: [] });
+      const { updateLearningTrajectory } = await import("../src/store.mjs");
+      await updateLearningTrajectory(trajectory.id, { humanDecision: { accepted: true, finalTranslation: `人工译文${index}` } });
+    }
+    const started = await workbench.invoke({ path: "/api/learning/skills/generate", method: "POST", body: scope }, { human: true });
+    const job = await waitProposalJob(workbench, started.job.id);
+    assert.equal(job.status, "failed");
+    assert.match(job.error.message, /余额不足/);
+    assert.doesNotMatch(job.error.message, /Insufficient Balance/);
   } finally {
     await workbench.close();
     await rm(directory, { recursive: true, force: true });

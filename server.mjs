@@ -5199,6 +5199,106 @@ function startBatchWorker(batchId, backgroundTaskId = "", segmentIds = null) {
   return controller;
 }
 
+/**
+ * 候选生成后台任务：同步等待几分钟会被工作台连接超时打断，也会让用户以为没反应。
+ * 任务只活在进程内存里，完成后结果（候选）已落库；页面刷新丢失 jobId 也不影响候选。
+ */
+const proposalJobs = new Map();
+
+function describeModelFailure(error) {
+const raw = String(error?.message || error || "未知错误");
+if (/Insufficient Balance|insufficient_quota|余额不足|\b402\b/iu.test(raw)) return "模型账户余额不足，请充值或切换模型后重试";
+if (/Failed to fetch|fetch failed|network|ECONN|ECONNRESET|socket hang up/iu.test(raw)) return "模型服务连接失败，请检查网络后重试";
+if (/timeout|timed out|超时/iu.test(raw)) return "模型服务响应超时，请稍后重试";
+return raw;
+}
+
+function publicProposalJob(job) {
+return {
+  id: job.id,
+  status: job.status,
+  stage: job.progress?.stage || "",
+  message: job.progress?.message || "",
+  createdAt: job.createdAt,
+  updatedAt: job.updatedAt,
+  ...(job.result ? { result: job.result } : {}),
+  ...(job.error ? { error: job.error } : {})
+};
+}
+
+function startProposalJob({ scope }) {
+const key = `${scope.locale}|${scope.project}`;
+const active = [...proposalJobs.values()].find((job) => job.key === key && ["queued", "running"].includes(job.status));
+if (active) return active;
+const id = `proposal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const job = {
+  id, key, status: "queued", progress: { stage: "queued", message: "排队中" },
+  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), result: null, error: null
+};
+proposalJobs.set(id, job);
+// 请求结束后 runtimeOptions 会被清掉；把当前请求使用的模型/存储上下文捕获下来，后台执行时恢复。
+const runtime = { ...runtimeOptions(), modelRoute: runtimeOptions().modelRoute };
+const update = (stage, message) => {
+  job.progress = { stage, message };
+  job.updatedAt = new Date().toISOString();
+};
+void (async () => {
+  await withRuntimeCall(runtime, async () => {
+  job.status = "running";
+  update("proposing", "正在按上下文、语序、检索三个方向生成候选");
+  try {
+    const champion = await ensureChampionTranslationSkill(scope);
+    const trajectories = await listLearningSampleIndex(scope);
+    update("screening", `已准备 ${trajectories.filter(isCompletedHumanFinal).length} 条人工终稿，正在快筛候选`);
+    const generated = await proposeBestChallenger({
+      scope, champion, trajectories,
+      loadSelected: loadLearningSampleDetails, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION
+    });
+    const skill = generated.skill;
+    const acceptedCount = trajectories.filter(isCompletedHumanFinal).length;
+    await updateTranslationSkill(champion.id, {
+      metadata: {
+        ...(champion.metadata || {}),
+        autoPropose: {
+          ...(champion.metadata?.autoPropose || {}),
+          lastAcceptedCount: acceptedCount,
+          lastProposedAt: new Date().toISOString(),
+          lastError: "",
+          candidateId: String(skill.id || ""),
+          lastSource: "manual"
+        }
+      }
+    }).catch((error) => console.error("刷新自动提议记账失败（候选已生成，不影响结果）", error));
+    triggerQualityGateRefresh(scope, { reason: "candidate-created" });
+    triggerAutoProposal(scope);
+    job.status = "completed";
+    job.result = {
+      skill,
+      skillId: skill.id,
+      skillVersion: skill.version,
+      screening: generated.screening,
+      message: `已生成候选：${summarizeScreening(generated.screening) || "快筛通过"}`
+    };
+    update("completed", job.result.message);
+    logInfo("生成翻译技能候选", { id: skill.id, version: skill.version, screening: summarizeScreening(generated.screening) });
+  } catch (error) {
+    job.status = "failed";
+    job.error = { message: describeModelFailure(error), raw: String(error?.message || error || "") };
+    update("failed", job.error.message);
+    console.error("生成翻译技能候选失败", error);
+  } finally {
+    const timer = setTimeout(() => {
+      for (const [jobId, entry] of proposalJobs) {
+        if (!["queued", "running"].includes(entry.status) && Date.now() - Date.parse(entry.updatedAt) > 30 * 60 * 1000) proposalJobs.delete(jobId);
+      }
+    }, 60 * 1000);
+    timer.unref?.();
+  }
+  });
+})();
+return job;
+}
+
 async function apiHandler(req, res, url) {
   const lockedBatch = /^\/api\/batch\/run\/([^/]+)/u.exec(url.pathname)?.[1];
   if (req.method !== "GET" && lockedBatch && reviewFinalLocks.has(decodeURIComponent(lockedBatch))) return json(res, 409, { error: "人工终稿正在关联，请稍后重试" });
@@ -6787,34 +6887,20 @@ async function apiHandler(req, res, url) {
       }))
     });
   }
+
   if (req.method === "POST" && url.pathname === "/api/learning/skills/generate") {
     const body = await readJsonBody(req);
     const scope = learningScope(body);
-    const champion = await ensureChampionTranslationSkill(scope);
-    const trajectories = await listLearningSampleIndex(scope);
-    // 手动与自动提议共用同一实现，保证轨迹筛选、补丁合并与证据隔离完全一致。
-    const generated = await proposeBestChallenger({ scope, champion, trajectories, loadSelected: loadLearningSampleDetails, resolveLayouts: learningLineLayouts, promptVersion: TRANSLATION_PROMPT_VERSION });
-    const skill = generated.skill;
-    // 手动成功也要刷新自动提议的记账：否则卡片上会一直挂着"上次自动提议失败"的旧报错，
-    // 而候选其实已经生成出来了。（失败只由自动链路记录，这里只负责清掉它。）
-    const acceptedCount = trajectories.filter(isCompletedHumanFinal).length;
-    await updateTranslationSkill(champion.id, {
-      metadata: {
-        ...(champion.metadata || {}),
-        autoPropose: {
-          ...(champion.metadata?.autoPropose || {}),
-          lastAcceptedCount: acceptedCount,
-          lastProposedAt: new Date().toISOString(),
-          lastError: "",
-          candidateId: String(skill.id || ""),
-          lastSource: "manual"
-        }
-      }
-    }).catch((error) => console.error("刷新自动提议记账失败（候选已生成，不影响结果）", error));
-    // 新候选生成后就让门禁跟上：否则候选会一直挂着"尚未跑过门禁"，等人去点。
-    triggerQualityGateRefresh(scope, { reason: "candidate-created" });
-    triggerAutoProposal(scope);
-    return json(res, 201, { skill, candidate: skill, screening: generated.screening, message: `已生成候选：${summarizeScreening(generated.screening) || "快筛通过"}` });
+    // 多方向生成 + 快筛要跑几分钟，同步等待会被工作台连接超时打断；
+    // 改成后台任务，页面轮询进度，完成后自动刷新候选列表。
+    const job = startProposalJob({ scope });
+    return json(res, 202, { job: publicProposalJob(job), message: "已开始生成候选（多方向 + 快筛），完成后自动刷新" });
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/api/learning/skills/generate-jobs/")) {
+    const id = decodeURIComponent(url.pathname.slice("/api/learning/skills/generate-jobs/".length));
+    const job = proposalJobs.get(id);
+    if (!job) return json(res, 404, { error: "生成任务不存在或已过期，请刷新页面后重试" });
+    return json(res, 200, { job: publicProposalJob(job) });
   }
   if (req.method === "POST" && url.pathname === "/api/learning/continue-revision") {
     const body = await readJsonBody(req), scope = learningScope(body);
@@ -10435,8 +10521,10 @@ async function proposeBestChallenger({ scope, champion, trajectories = [], revis
     scope, champion, trajectories, revision, loadSelected, resolveLayouts, promptVersion,
     directions: previous ? null : PROPOSAL_DIRECTIONS
   });
+  // 快筛只做粗质量比较，不做排版解析：否则每条样本都会触发一次「换行规则核对」模型调用，
+  // 既慢又贵；完整评测仍会做排版核对。
   const screening = await screenChallengerProposals({
-    scope, champion, proposals, resolveLayouts,
+    scope, champion, proposals, resolveLayouts: async () => ({}),
     cases: selectScreeningCases(context.usable, { limit: SCREENING_LIMITS.maxCases })
   });
   if (!screening.chosen) {

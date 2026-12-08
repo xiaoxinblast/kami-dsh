@@ -63,7 +63,7 @@ test("学习中心候选卡可以删除候选，生效版本不显示删除按�
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.getByRole("button", { name: "学习", exact: true }).click();
     await page.getByText("学习中心", { exact: true }).waitFor();
-    await page.locator(".learning-steps").getByRole("button").filter({ hasText: "候选" }).click();
+    await page.locator(".learning-steps > button").nth(1).click();
     await page.getByRole("button", { name: "删除候选", exact: true }).waitFor();
     const shots = join(process.cwd(), ".cache/ui-verify/screenshots");
     await mkdir(shots, { recursive: true });
