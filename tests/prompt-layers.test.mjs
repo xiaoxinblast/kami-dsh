@@ -100,7 +100,7 @@ test("审校文本按投影渲染：带上人工指南、语义用途与术语�
   assert.match(text, /人工风格指南（优先级最高/u);
   assert.match(text, /禁止使用日式角引号/u);
   assert.match(text, /内容用途：商店 \/ 商品说明/u);
-  assert.match(text, /强制术语（必须逐字采用）.*高级通行证/u);
+  assert.match(text, /项目术语：[\s\S]*高级通行证/u);
   assert.equal(text.includes("翻译技能"), false);
   assert.ok(text.trimEnd().endsWith("プレミアムパスを購入してください。"));
 });
@@ -110,7 +110,7 @@ test("初译提示词分层下发工作术语与同句式参考", () => {
     workingTerms: [{ source: "プレミアムパス", target: "高级通行证", matchMode: "exact", working: true }],
     patternReferences: [{ segmentId: "seg-1", source: "プレミアムパスを買うと3個の宝箱", target: "购买高级通行证可获得 3 个宝箱", similarity: 1 }]
   }));
-  assert.match(prompt, /本文件工作术语（优先级低于主术语库/u);
+  assert.match(prompt, /本文件工作术语（未核实/u);
   assert.match(prompt, /同句式参考·机器草稿或未确认译文（/u);
   assert.match(prompt, /购买高级通行证可获得 3 个宝箱/u);
 });

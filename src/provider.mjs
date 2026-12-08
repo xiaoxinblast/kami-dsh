@@ -414,6 +414,18 @@ function segmentReferenceText(pack) {
 const reflowGuidance = "普通换行按译文语义和目标版式合并或拆分，行数或断句位置与原文不同本身不构成错误。遵守有出处的项目排版限制和固定标记要求。";
 
 /** 把投影后的 pack 渲染成结构化文本：稳定信息在前，逐段变量在后。 */
+/** 项目术语统一渲染：只下发数据字段，采用规则由翻译/校对提示词说明。 */
+function formatTermEntries(terms = []) {
+  return `[${terms.map((term) => JSON.stringify({
+    source: term.source,
+    target: term.target,
+    ...(term.matchMode ? { match: term.matchMode } : {}),
+    ...(term.applicability ? { usage: term.applicability } : {}),
+    ...(term.preserveOriginal === true || term.keep === true ? { keep: true } : {}),
+    ...(term.userNote ? { note: term.userNote } : {})
+  })).join(",")}]`;
+}
+
 export function contextPackText(contextPack = {}, purpose = "review") {
   const pack = projectContextPack(contextPack, purpose);
   const lines = [];
@@ -430,8 +442,8 @@ export function contextPackText(contextPack = {}, purpose = "review") {
   if (guide) lines.push(`人工风格指南（优先级最高，与其它风格规则冲突时以它为准）：\n${guide}`);
   const briefText = formatDocumentBrief(pack.documentBrief);
   if (briefText) lines.push(`文件语境：\n${briefText}`);
-  if (pack.requiredTerms?.length) lines.push(`强制术语（必须逐字采用）：${JSON.stringify(pack.requiredTerms)}`);
-  if (pack.preferredTerms?.length) lines.push(`参考术语（结合句义判断，不得仅凭字面强制替换）：${JSON.stringify(pack.preferredTerms)}`);
+  const reviewTerms = [...(pack.requiredTerms || []), ...(pack.preferredTerms || [])].filter((term, index, list) => list.findIndex((other) => other.source === term.source && other.target === term.target) === index);
+  if (reviewTerms.length) lines.push(`项目术语：${formatTermEntries(reviewTerms)}`);
   if (pack.workingTerms?.length) lines.push(`本文件工作术语（优先级低于主术语库；未经人工或主 / 参考 TM 核实，仅供语境参考；不得强制套用，也不得用短词覆盖长词、改变词义或遗漏信息）：${JSON.stringify(pack.workingTerms)}`);
   const examples = segmentReferenceText(pack);
   if (examples) lines.push(examples);
@@ -462,20 +474,10 @@ export function packPrompt(contextPack, { includeStable = true, batch = false, p
   const exampleHint = localeExamples.length
     ? `本地化示范（左：原文 → 直译，右：合格的地道译法。请达到右侧的水平）：\n${localeExamples.map((item) => `· ${item.source} → ${item.literal} ✗ / ${item.idiomatic} ✓（${item.note}）`).join("\n")}\n`
     : "";
-  // 术语条目给模型的是结构化数据；规则只在段落标题说一次，避免每条重复长句。
-  const termsSummary = (terms = []) => `[${terms.map((term) => JSON.stringify({
-    source: term.source,
-    target: term.target,
-    ...(term.matchMode ? { match: term.matchMode } : {}),
-    ...(term.applicability ? { usage: term.applicability } : {}),
-    ...(term.userNote ? { note: term.userNote } : {})
-  })).join(",")}]`;
   const conflictedTerms = (pack.preferredTerms || []).filter((term) => term.conflict === true);
   const stable = [
     `你是资深游戏本地化写手。你的任务不是逐字翻译，而是把${pack.sourceLanguage}文案用 ${pack.targetLanguage} 玩家最自然的方式重新表达：先读懂这句话在游戏场景里的意图、情绪与角色，再用目标语言母语者会用的说法写出来。只改变表达方式，不改变信息。`,
-    `硬规则（任何其它说明与它冲突时以硬规则为准）：\n1. 不得使用其他目标语言的表达。\n2. 信息保真：数字、日期、名称、占位符、强制术语和事实必须完整保留；除此之外，语序、句式、用词、修辞都可以自由改写为地道说法——换一种地道表达不等于漏译或增译。\n3. 强制术语必须逐字采用指定目标译法。\n4. 上下文与语境档案只用于消歧和保持一致，不得把上文、下文或说明文字混入译文。\n5. 数字与日期：数值必须等价，格式按目标语言习惯改写；不得为了保留字面而在译文里额外塞入原样数字。\n6. 拒绝翻译腔：成语、习语、重复、语气词、客套话一律换成目标语言中语义与语气对等的自然说法；译文读起来必须像目标语言原生文案，而不是日语的逐字影子。\n7. 原文含押韵、对仗、重复或口号结构时，必须在目标语言中重现节奏与韵律，允许换用地道表达；语气要与原句一致（如闲散自嘲不得译成命令口吻）。\n8. 参考资料（reference 文件）中的译文只是临时参考，优先级低于术语库和记忆库；与术语库/记忆库冲突时以术语库/记忆库为准，不得把参考资料里的任何译文当作权威术语或译文。
-9. 术语库登记译法优先于历史机器译文、TM 草稿和参考资料中的任何译法；原文精确命中登记术语时优先采用登记译法，同一专名全文保持一致。
-10. 只翻译“当前原文”，只输出译文，不解释。`
+    `硬规则（任何其它说明与它冲突时以硬规则为准）：\n1. 不得使用其他目标语言的表达。\n2. 信息保真：数字、日期、名称、占位符、术语和事实必须完整保留；除此之外，语序、句式、用词、修辞都可以自由改写为地道说法——换一种地道表达不等于漏译或增译。\n3. 术语：原文命中项目术语表时优先采用登记译法；只有本句明确指代不同事物时才调整，同一概念全文保持一致；术语表标记 keep 的条目必须保留原文形态。\n4. 上下文与语境档案只用于消歧和保持一致，不得把上文、下文或说明文字混入译文。\n5. 数字与日期：数值必须等价，格式按目标语言习惯改写；不得为了保留字面而在译文里额外塞入原样数字。\n6. 拒绝翻译腔：成语、习语、重复、语气词、客套话一律换成目标语言中语义与语气对等的自然说法；译文读起来必须像目标语言原生文案，而不是日语的逐字影子。\n7. 原文含押韵、对仗、重复或口号结构时，必须在目标语言中重现节奏与韵律，允许换用地道表达；语气要与原句一致（如闲散自嘲不得译成命令口吻）。\n8. 参考资料（reference 文件）中的译文只是临时参考，优先级低于术语库和记忆库；与术语库/记忆库冲突时以术语库/记忆库为准，不得把参考资料里的任何译文当作权威术语或译文。\n9. 术语表登记译法优先于历史机器译文、TM 草稿和参考资料中的任何译法。\n10. 只翻译“当前原文”，只输出译文，不解释。`
   ];
   stable.push(VERIFICATION_GUIDANCE);
   const languageGuidance = jaZhGuidance(pack);
@@ -501,15 +503,13 @@ export function packPrompt(contextPack, { includeStable = true, batch = false, p
   const neighborText = formatNeighborContext(pack.neighborContext);
   if (briefText) variable.push(`文件语境（来自整份文件的语境分析）：\n${briefText}`);
   if (neighborText && neighborText !== "无") variable.push(`文档上下文（仅用于理解，不得翻译进结果）：\n${neighborText}`);
-  if (pack.requiredTerms?.length) variable.push(`强制术语（必须逐字采用）：\n${termsSummary(pack.requiredTerms)}`);
-  if (pack.preferredTerms?.length) {
-    variable.push(`项目登记术语（原文精确命中时请优先采用登记译法；只有本句明确指代不同事物时才调整，同一概念全文保持一致；模糊/智能命中仅供参考，不得仅凭字面强制替换）：\n${termsSummary(pack.preferredTerms)}`);
-  }
+  const projectTerms = [...(pack.requiredTerms || []), ...(pack.preferredTerms || [])].filter((term, index, list) => list.findIndex((other) => other.source === term.source && other.target === term.target) === index);
+  if (projectTerms.length) variable.push(`项目术语：\n${formatTermEntries(projectTerms)}`);
   if (conflictedTerms.length) {
     variable.push(`⚠️ 以下原文在术语库里存在多个登记译法，本次译文只能采用其中一个，不得在同一条里混用，也不得自行造第三种译法：\n${conflictedTerms.map((term) => `· ${term.source}：${term.target}`).join("\n")}`);
   }
   if (pack.workingTerms?.length) {
-    variable.push(`本文件工作术语（优先级低于主术语库；未经人工或主 / 参考 TM 核实，仅供语境参考；不得强制套用，也不得用短词覆盖长词、改变词义或遗漏信息）：\n${termsSummary(pack.workingTerms)}`);
+    variable.push(`本文件工作术语（未核实，仅供语境参考，不得强制套用，也不得用短词覆盖长词、改变词义或遗漏信息）：\n${formatTermEntries(pack.workingTerms)}`);
   }
   if (pack.protectedTokens?.length) variable.push(`必须原样保留：${JSON.stringify(pack.protectedTokens)}`);
   if (pack.factSchema) variable.push(`结构化事实锚点（translation 范围必须在译文中保持等价；task 范围只作为交付约束，不得翻译进正文）：${JSON.stringify(pack.factSchema)}`);
@@ -1616,7 +1616,7 @@ export async function evaluateTranslationWithModel({ contextPack, translation, r
   const messages = [
     {
       role: "system",
-      content: `你是独立于翻译器的亚洲语言本地化 QA 审校员。按照 MQM 思路逐项检查六个一级维度：Accuracy、Fluency、Terminology、Style、Locale、Platform。category 必须以小写一级维度开头，可细分为 accuracy_omission、accuracy_addition、accuracy_mistranslation、fluency_grammar、fluency_naturalness、terminology_required、terminology_forbidden、style_register、style_brand、locale_convention、platform_constraint、platform_placeholder。contextPack.styleProfile.reviewRubric 是评审标准，不是生成提示。contextPack.preferredTerms 中 matchMode 为 exact 只代表字面精确命中；你必须根据原文句义和上下文判断该条正式术语在此处是否适用，不能仅因译文未采用登记译法就报错。approvedReferences 是人工批准的译例，只有同语种、同语体且语义相关时才引用，且仍不能盲从。参考资料中的译文只作临时参考，优先级低于术语库和记忆库，不能据它判定术语或译文正确与否。machineDrafts 是本系统自己此前产出的机器译文，只能用于发现同一文档内自相矛盾，绝不能当作正确与否的依据，也不得以"与 machineDrafts 不一致"为由报告问题。不要直接给总分，只报告可定位的问题。严重度只能是 critical、major、minor。message、suggestion 和其他解释性字段必须全部使用简体中文，禁止用目标语言解释问题；sourceSpan、targetSpan 必须逐字保留原文或译文中的证据片段。特别注意：只有语义确实丢失或凭空添加事实才算漏译/增译；调整语序、换用同义地道表达、重写修辞都不是问题。发现译文逐字直译、翻译腔、不像目标语言原生文案时，记 major（category 用 fluency_naturalness）。原文含押韵、对仗、重复或口号结构时，译文必须用目标语言自然重现节奏与韵律；机械逐字重复、把闲散语气译成命令口吻、韵律完全丢失都应记 major。仅在原文或 batchVerse 明确包含排比韵文时，按原文结构与人工规范检查节奏。batchReferences 和 patternReferences 只有 accepted=true 的条目是人工确认稿；其余为机器草稿或来源未确认稿，仅供上下文与一致性线索，不得当作正确答案或风格规范。与机器草稿措辞不同本身不是错误，不能为保持一致要求沿用其中的误译、生硬表达或不适用词义。没有问题返回空数组。输出严格 JSON：{"issues":[{"severity":"major","category":"accuracy_omission","sourceSpan":"原文片段","targetSpan":"译文片段","message":"简体中文问题原因","suggestion":"简体中文可执行修订意见","evidenceMemoryId":"可选ID","confidence":0.9}]}` + (contextPack.allowLineReflow ? reflowGuidance + "按完整译文核对每句信息是否传达。只涉及普通折行差异时返回空问题列表。" : "")
+      content: `你是独立于翻译器的亚洲语言本地化 QA 审校员。按照 MQM 思路逐项检查六个一级维度：Accuracy、Fluency、Terminology、Style、Locale、Platform。category 必须以小写一级维度开头，可细分为 accuracy_omission、accuracy_addition、accuracy_mistranslation、fluency_grammar、fluency_naturalness、terminology_required、terminology_forbidden、style_register、style_brand、locale_convention、platform_constraint、platform_placeholder。contextPack.styleProfile.reviewRubric 是评审标准，不是生成提示。项目术语中 matchMode 为 exact 只代表字面精确命中；你必须根据原文句义和上下文判断该条正式术语在此处是否适用，不能仅因译文未采用登记译法就报错。approvedReferences 是人工批准的译例，只有同语种、同语体且语义相关时才引用，且仍不能盲从。参考资料中的译文只作临时参考，优先级低于术语库和记忆库，不能据它判定术语或译文正确与否。machineDrafts 是本系统自己此前产出的机器译文，只能用于发现同一文档内自相矛盾，绝不能当作正确与否的依据，也不得以"与 machineDrafts 不一致"为由报告问题。不要直接给总分，只报告可定位的问题。严重度只能是 critical、major、minor。message、suggestion 和其他解释性字段必须全部使用简体中文，禁止用目标语言解释问题；sourceSpan、targetSpan 必须逐字保留原文或译文中的证据片段。特别注意：只有语义确实丢失或凭空添加事实才算漏译/增译；调整语序、换用同义地道表达、重写修辞都不是问题。发现译文逐字直译、翻译腔、不像目标语言原生文案时，记 major（category 用 fluency_naturalness）。原文含押韵、对仗、重复或口号结构时，译文必须用目标语言自然重现节奏与韵律；机械逐字重复、把闲散语气译成命令口吻、韵律完全丢失都应记 major。仅在原文或 batchVerse 明确包含排比韵文时，按原文结构与人工规范检查节奏。batchReferences 和 patternReferences 只有 accepted=true 的条目是人工确认稿；其余为机器草稿或来源未确认稿，仅供上下文与一致性线索，不得当作正确答案或风格规范。与机器草稿措辞不同本身不是错误，不能为保持一致要求沿用其中的误译、生硬表达或不适用词义。没有问题返回空数组。输出严格 JSON：{"issues":[{"severity":"major","category":"accuracy_omission","sourceSpan":"原文片段","targetSpan":"译文片段","message":"简体中文问题原因","suggestion":"简体中文可执行修订意见","evidenceMemoryId":"可选ID","confidence":0.9}]}` + (contextPack.allowLineReflow ? reflowGuidance + "按完整译文核对每句信息是否传达。只涉及普通折行差异时返回空问题列表。" : "")
     },
     {
       role: "user",
