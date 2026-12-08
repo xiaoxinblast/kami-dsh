@@ -45,7 +45,7 @@ test("工作台实际初校入口共用一次有出处的查证；本地 QA、�
     assert.equal(lookups(), 1);
     const grouped = calls.filter(c => c.label === "小批翻译" || c.label === "小批校对");
     assert.deepEqual(grouped.map(c => c.label), ["小批翻译", "小批校对"]);
-    assert.ok(grouped.every(c => c.messages[0].content.includes("固定标记原样保序") && c.messages.at(-1).content.includes("每行最多 6 字") && c.messages.at(-1).content.includes("排版")));
+    assert.ok(grouped.every(c => c.messages.at(-1).content.includes("固定标记原样保序") && c.messages.at(-1).content.includes("每行最多 6 字") && c.messages.at(-1).content.includes("排版")));
     for (const call of grouped) {
       assert.equal((call.messages.at(-1).content.match(/已核对本类文本的换行规定/gu) || []).length, 1);
       assert.equal((call.messages.at(-1).content.match(/字数和行数规定同条目 s0/gu) || []).length, 2);

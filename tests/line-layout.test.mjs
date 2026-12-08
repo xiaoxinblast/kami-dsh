@@ -131,3 +131,26 @@ test("ASCII 标点只在上一行以汉字收尾时才判为行首禁则", () =>
   assert.deepEqual(checkLineLayout("v1.2\n.3", null), []);
   assert.deepEqual(checkLineLayout("1\n.5", null), []);
 });
+
+test("复杂原件核对按资料集跨条目复用，条目 ID 不重复送模型；换文本类型仍重新核对", async () => {
+  const inspectCache = new Map();
+  const cache = new Map();
+  let lookups = 0;
+  const options = {
+    cache, inspectCache,
+    files: [{ path: "说明.md", version: "v1", purpose: "reference", text: null }],
+    readText: async () => null,
+    inspect: async (sources, context) => {
+      lookups += 1;
+      assert.equal(context.textId, "", "条目 ID 不参与核对 prompt，同一批资料只核对一次");
+      return [{ maxChars: 20, source: "说明.md", quote: "每行最多二十字", counting: "characters" }];
+    }
+  };
+  const first = await resolveLineLayout({ ...options, pack: { ...pack, entryKey: "seg-1" } });
+  const second = await resolveLineLayout({ ...options, pack: { ...pack, entryKey: "seg-2" } });
+  assert.equal(lookups, 1, "同一批同一资料集只核对一次");
+  assert.deepEqual(second.rules, first.rules);
+  const other = await resolveLineLayout({ ...options, pack: { ...pack, entryKey: "seg-3", contentType: "ui" } });
+  assert.equal(lookups, 2, "换文本类型必须重新核对");
+  assert.equal(other.rules[0].maxChars, 20);
+});

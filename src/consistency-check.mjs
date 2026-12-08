@@ -96,8 +96,10 @@ export function consistencyMessages({ filename = "", locale = "zh-CN", purpose =
     `文件名：${filename || "未命名"}`,
     `目标语言：${locale}`,
     `文件整体用途：${purpose}`,
-    partLine,
+    // 分片号逐片不同，必须放在全片共享的证据之后：放前面会让风格指南等
+    // 大段共享内容每一片都重新计费（缓存只匹配从第一个字开始的前缀）。
     ...evidenceText,
+    partLine,
     "条目对照：",
     JSON.stringify(pairs.map((pair) => ({ id: pair.id, source: clip(pair.source, 400), translation: clip(pair.translation, 400) })))
   ].filter(Boolean).join("\n");

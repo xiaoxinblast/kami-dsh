@@ -46,7 +46,7 @@ function flatRules(file, contentType, textId = "") {
   return rules;
 }
 
-export async function resolveLineLayout({ pack, scopeId = "", markers = [], guides = [], files = [], cache, previous, readText, inspect, verifyVersions, includeUnbroken = false }) {
+export async function resolveLineLayout({ pack, scopeId = "", markers = [], guides = [], files = [], cache, inspectCache, previous, readText, inspect, verifyVersions, includeUnbroken = false }) {
   if (!includeUnbroken && !hasSourceBreak(pack.source, markers)) return null;
   const n = pack.neighborContext || {};
   const entryNote = String(n.note || "").split("相邻原文（只用于消歧）：")[0].trim();
@@ -58,13 +58,29 @@ export async function resolveLineLayout({ pack, scopeId = "", markers = [], guid
   const key = createHash("sha256").update(JSON.stringify([1, scopeId, context, sources, files.map(f => [f.path, f.version, f.size, f.purpose])])).digest("hex");
   const wrap = rules => ({ key, markers, rules });
   if (previous?.key === key && Array.isArray(previous.rules)) return wrap(previous.rules);
+  // 模型核对只针对「本地规则读不出来」的复杂原件，而这些原件都是说明性资料：
+  // 规格表在上一步已按条目 ID 解析完，不会走到这里，所以条目 ID 不影响核对结果。
+  // 这里把条目 ID 从 prompt 和复用键里去掉，同一批同一类文本只核对一次；
+  // 文件换版、文本类型、条目约束、批次分片不同仍会各自核对。
+  const inspectOnce = (complex, current) => {
+    if (!inspectCache) return inspect(complex, { ...current, textId: "" });
+    const inspectKey = createHash("sha256").update(JSON.stringify([1, scopeId, { ...current, textId: "" }, complex.map(file => [file.path, file.version ?? "", file.size ?? 0, file.purpose ?? "",
+      typeof file.text === "string" ? createHash("sha256").update(file.text).digest("hex") : null])])).digest("hex");
+    let promise = inspectCache.get(inspectKey);
+    if (!promise) {
+      promise = Promise.resolve().then(() => inspect(complex, { ...current, textId: "" }));
+      inspectCache.set(inspectKey, promise);
+      promise.catch(() => { if (inspectCache.get(inspectKey) === promise) inspectCache.delete(inspectKey); });
+    }
+    return promise;
+  };
   const lookup = async () => {
     const all = [...sources];
     for (const file of files) all.push({ ...file, text: await readText(file) });
     const simple = all.map(file => typeof file.text === "string" ? flatRules(file, context.type, context.textId) : null);
     const complex = all.filter((_, i) => simple[i] === null);
     const rules = simple.filter(Boolean).flat();
-    if (complex.length) rules.push(...await inspect(complex, context));
+    if (complex.length) rules.push(...await inspectOnce(complex, context));
     // A manual guide or explicit entry constraint overrides reference material for that dimension.
     const primary = new Set(all.filter(f => f.purpose !== "reference").map(f => f.path));
     for (const name of ["maxChars", "maxLines"]) {

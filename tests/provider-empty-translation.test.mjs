@@ -48,8 +48,10 @@ test("第一轮空白时补一轮不带工具的直译，结果不再被当成�
   const result = await translateWithReflection(contextPack, { reflect: false, temperature: 0 });
   assert.equal(result.translation, "星葬王座");
   assert.equal(requests.length, 2, "空白之后要补一轮");
-  assert.equal(requests[1].body.messages[0].content.includes("不要再调用任何工具"), true, "重试要明确禁止再查资料");
+  const first = requests[0].body.messages, retry = requests[1].body.messages;
+  assert.equal(retry.at(-1).content.includes("不要再调用任何工具"), true, "重试要明确禁止再查资料");
   assert.equal(requests[1].body.tools, undefined, "重试不带工具，避免又跑到轮次上限");
+  assert.deepEqual(retry.slice(0, first.length), first, "补救请求只追加，不改写已发送的消息，上一轮缓存前缀才能复用");
 });
 
 test("工具轮次用尽且没有正文时，补一轮直译并带上原因说明", async () => {
@@ -64,7 +66,10 @@ test("工具轮次用尽且没有正文时，补一轮直译并带上原因说�
   const result = await translateWithReflection(contextPack, { reflect: false, temperature: 0, toolRunner });
   assert.equal(result.translation, "星葬王座");
   assert.equal(requests.length, 4, "3 轮工具 + 1 轮兜底直译");
-  assert.match(requests.at(-1).body.messages[1].content, /工具轮次用完/u);
+  assert.match(requests.at(-1).body.messages.at(-1).content, /工具轮次用完/u);
+  // 补救请求必须接在上一轮对话之后，而不是换一套 system 从头再说一遍。
+  const previous = requests.at(-2).body.messages;
+  assert.deepEqual(requests.at(-1).body.messages.slice(0, previous.length), previous, "补救请求沿用上一轮的完整对话作为前缀");
 });
 
 test("连续两次都空白时明确报错，code=empty_translation", async () => {

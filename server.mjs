@@ -3067,6 +3067,9 @@ async function prepareSegmentLayout(pack, projectId, run, segment, localOnly, in
     }
     return await resolveLineLayout({ pack, scopeId: [projectId, run?.batchId, snapshot?.id, humanGuide?.version], guides: embedded, files: [...originals, ...indexed],
       markers: markers || [], cache, includeUnbroken, previous: segment?.result?.lineLayout,
+      // 同一批里说明性资料完全相同：核对结果按「资料集 + 文本类型 + 条目约束」复用，
+      // 不再每个句段都把几十万 token 的资料重新送一遍模型。
+      inspectCache: shared ? (shared.inspectRules ||= new Map()) : undefined,
       readText: f => {
         if (f.text !== undefined) return f.text;
         const recorded = linkedGuides.find(g => g.path === f.path && g.reader === "compiled");
