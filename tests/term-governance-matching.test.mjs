@@ -78,18 +78,17 @@ test("区分大小写的术语：大小写不一致只提示待确认，不算�
   assert.equal(stillWrong.some((issue) => issue.type === "term_case_mismatch"), true);
 });
 
-test("保留原文的术语要求原文形态出现在译文里，而不是 target 字段", () => {
+test("精确命中的项目术语未采用登记译法给出参考提示，不再硬报错", () => {
   const collection = assets([{ id: "brand", source: "Kami", target: "カミ", preserveOriginal: true }]);
   const matches = matchTerms("欢迎来到 Kami 世界", collection, { now: NOW });
   assert.equal(matches.length, 1);
-  assert.equal(matches[0].expectedTarget, "Kami", "保留原文时期望值应是原文形态");
-  assert.equal(matches[0].preserveOriginal, true);
 
   const translated = runQa({ source: "欢迎来到 Kami 世界", translation: "カミの世界へようこそ。", matches, locale: "ja-JP" });
-  assert.equal(translated.some((issue) => issue.type === "preserved_term"), true, "把保留原文的专名译掉应当报错");
+  assert.equal(translated.some((issue) => issue.type === "preserved_term"), false, "术语统一按登记译法检查，不再单独硬性要求保留原文");
+  assert.equal(translated.some((issue) => issue.type === "term_not_applied" && issue.severity === "warning"), true, "未采用登记译法应给出参考提示");
 
   const preserved = runQa({ source: "欢迎来到 Kami 世界", translation: "Kami の世界へようこそ。", matches, locale: "ja-JP" });
-  assert.equal(preserved.some((issue) => issue.type === "preserved_term"), false);
+  assert.equal(preserved.some((issue) => issue.type === "term_not_applied"), false);
 });
 
 test("禁用译法按术语自己的大小写口径判定", () => {

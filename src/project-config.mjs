@@ -13,7 +13,8 @@ export const PROJECT_QA_RULES = Object.freeze([
   { id: "url_email_parity", group: "格式与事实", label: "URL / 邮箱一致", description: "网址和邮箱必须保持，不能被改写或遗漏。", defaultEnabled: true, defaultSeverity: "error", severities: ["error", "warning", "info"] },
   { id: "number_parity", group: "格式与事实", label: "数字与百分比一致", description: "按数值等价检查数字、百分比和常见本地化写法。", defaultEnabled: true, defaultSeverity: "warning", severities: ["error", "warning", "info"] },
   { id: "fact_parity", group: "格式与事实", label: "日期、金额、平台和地区事实", description: "检查源文中的日期、金额、折扣、平台、地区和交付约束。", defaultEnabled: true, defaultSeverity: "error", severities: ["error", "warning", "info"] },
-  { id: "term_consistency", group: "术语与一致性", label: "术语语境与禁用译法", description: "精确命中正式术语时，把登记译法交给模型结合当前句义判断；本地硬检查只处理明确的保留原文和禁用译法。", defaultEnabled: true, defaultSeverity: "error", severities: ["error", "warning", "info"] },
+  { id: "term_consistency", group: "术语与一致性", label: "术语语境与禁用译法", description: "精确命中正式术语时，把登记译法交给模型结合当前句义判断；本地检查只处理禁用译法。", defaultEnabled: true, defaultSeverity: "error", severities: ["error", "warning", "info"] },
+  { id: "term_not_applied", group: "术语与一致性", label: "术语未采用提示", description: "原文精确命中项目术语，但译文没有采用登记译法；作为人工复核提示，不硬性判错。", defaultEnabled: true, defaultSeverity: "warning", severities: ["error", "warning", "info"] },
   { id: "term_potential", group: "术语与一致性", label: "近似术语提示", description: "日文原文与术语库条目字符近似但没有精确命中时，交给模型判断是否为同一术语；该规则可能产生误判，默认关闭。", defaultEnabled: false, defaultSeverity: "warning", severities: ["error", "warning", "info"] },
   { id: "duplicate_consistency", group: "术语与一致性", label: "重复源文译法一致", description: "同一项目内相同原文出现多个不同译法时提示复核。", defaultEnabled: true, defaultSeverity: "warning", severities: ["error", "warning", "info"] },
   { id: "untranslated", group: "语言质量", label: "疑似未翻译", description: "译文为空、仍为日文或与原文完全相同。", defaultEnabled: true, defaultSeverity: "error", severities: ["error", "warning", "info"] },
@@ -126,6 +127,7 @@ export function projectRuleIdForIssue(issue = {}) {
   }
   if (type === "tm_exact_target_mismatch") return "tm_exact_target_mismatch";
   if (type === "protected_token" || type.startsWith("fact_placeholder") || type.startsWith("fact_url")) return "protected_token_parity";
+  if (type === "term_not_applied") return "term_not_applied";
   if (["required_term", "preserved_term", "forbidden_term"].includes(type)) return "term_consistency";
   if (type.startsWith("aiqa_terminology")) return "term_consistency";
   if (["potential_term", "term_case_mismatch"].includes(type)) return "term_potential";

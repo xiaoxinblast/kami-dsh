@@ -46,24 +46,19 @@ export function runQa({ source, translation, lineLayout = null, matches = [], tr
     const preserveOriginal = match.preserveOriginal ?? Boolean(term.preserveOriginal);
     const expected = String(match.expectedTarget || (preserveOriginal ? (matchPhrase || term.source) : term.target) || "");
     const adopted = Boolean(expected) && textContainsTerm(translation, expected, { caseSensitive });
-    if (mode === "exact" && !match.scopeMismatch && preserveOriginal && !adopted) {
-      issues.push({
-        severity: "error",
-        type: "preserved_term",
-        message: `必须保留原文形态：${term.source} → ${expected}`
-      });
-    }
-    if (mode !== "exact" && !adopted) {
+    if (!adopted) {
       issues.push({
         severity: "warning",
-        type: caseMismatch ? "term_case_mismatch" : "potential_term",
+        type: mode === "exact" ? "term_not_applied" : (caseMismatch ? "term_case_mismatch" : "potential_term"),
         category: "terminology",
         sourceTerm: term.source,
         matchedSource: matchPhrase || term.source,
         targetTerm: expected,
-        message: caseMismatch
-          ? `大小写与术语登记不一致，需确认是否同一专名：${matchPhrase || term.source} ≠ ${term.source} → ${expected}`
-          : `疑似术语待确认：${matchPhrase || term.source} ≈ ${term.source} → ${expected}`
+        message: mode === "exact"
+          ? `原文精确命中项目术语，但译文未采用登记译法：${term.source} → ${expected}；请结合句义确认是否应调整`
+          : caseMismatch
+            ? `大小写与术语登记不一致，需确认是否同一专名：${matchPhrase || term.source} ≠ ${term.source} → ${expected}`
+            : `疑似术语待确认：${matchPhrase || term.source} ≈ ${term.source} → ${expected}`
       });
     }
     // 禁用译法只在正式术语于当前范围内精确命中时执行，近似命中不能触发硬错误。
