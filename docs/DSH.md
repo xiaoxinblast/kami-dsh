@@ -4,7 +4,7 @@
 
 ## 安装
 
-Kami `0.9.37` 使用有界兼容范围 `>=0.2.2-rc.2 <0.2.3-0`，不再枚举各个 RC。范围内的后续 RC 与 `0.2.2` 正式版可准入，由每日 Windows Actions 检查；`0.2.3-0` 及更高版本需要单独评估，不自动修改声明或创建豁免。范围声明不代表未来版本已经实测。运行环境使用 DSH 安装包自带的 Electron / Node.js；CI 固定 Node.js `24.21.0`。详见[兼容与回归流程](compatibility-ci.md)。
+Kami `0.9.77` 使用有界兼容范围 `>=0.3.0-rc.1 <0.3.1-0`，不再枚举各个 RC。范围内的后续 RC 与 `0.3.0` 正式版可准入，由每日 Windows Actions 检查；`0.3.1-0` 及更高版本需要单独评估，不自动修改声明或创建豁免。范围声明不代表未来版本已经实测。运行环境使用 DSH 安装包自带的 Electron / Node.js；CI 固定 Node.js `24.21.0`。详见[兼容与回归流程](compatibility-ci.md)。
 
 1. 在 DSH 的“插件”→“添加插件”中填写 `https://github.com/xiaoxinblast/kami-dsh#main`，安装仓库中的当前版本。依赖由插件管理器安装。
 2. 开发时也可在仓库运行 `npm ci`、`npm run dsh:check` 后安装绝对目录；Creator 模式的 `plugin_manager` 使用 `action: install_bundle` 与同一安装地址。
@@ -214,6 +214,19 @@ npm pack --dry-run
 `tests/dsh-workspace.test.mjs` 验证路径与链接隔离、任务快照、新文件版本、重启续跑、参考索引，以及导出同名冲突的覆盖、自动改名与原件保护；SDK 启用时使用真实 DSH LocalFileSystem。`tests/dsh-model-route.test.mjs` 验证 Kami 任务模型的持久化、默认跟随 DSH 会话模型、人工保存限制和无效模型拒绝。`tests/evaluation-stats.test.mjs` 验证配对 bootstrap、McNemar 与非劣性判定的可复现性与边界；`tests/evaluation-sampling.test.mjs` 验证训练/留出按语体分层、缺口报告与旧候选兼容；`tests/learning-repair.test.mjs` 验证修复脚本默认演练、写库前备份与状态整理。`tests/dsh-ui-bridge.test.mjs` 使用真实 Client/Host SDK 检查严格 Remote 编解码、服务注入和页面不追加聊天 JSON。`tests/dsh-workbench.test.mjs` 在禁止 HTTP 的条件下用隔离数据库验证项目创建、批次翻译、原格式导出和数据库重开；`tests/migrate-local.test.mjs` 验证迁移一致性、防覆盖与源变化检测。DSH SDK 可用时，`tests/dsh-model-adapter.test.mjs` 验证消息协议，`tests/dsh-agent.test.mjs` 验证预设工具范围。原上游的浏览器／Directus 集成测试仍有相应环境条件，跳过项不计作验证通过。
 
 UI 必须在真实 DSH 中截图验收；独立 HTML 预览不作为运行成功的证据。
+
+### 0.9.77 DSH 0.3.0-rc.1 兼容
+
+DSH 桌面版升级到 `0.3.0-rc.1` 后，插件管理器记录 `kami-dsh@0.9.76 is incompatible with dsh 0.3.0-rc.1`，启动门禁按旧范围 `>=0.2.2-rc.2 <0.2.3-0` 拒绝加载。`0.9.77` 把引擎和十项可选 peer 统一为 `>=0.3.0-rc.1 <0.3.1-0`，并按 0.3.0 的接口迁移：
+
+- 预设里的 `@deepseek-ai/dsh-tool-office` 改为 `@deepseek-ai/dsh-tool-document`（0.2.3-alpha.2 起改名，预设原来会因找不到包而无法解析）。
+- 删除对 `@deepseek-ai/dsh-tool-executor-native` 和 `setExecutor()` 的调用。0.3.0 由 DSH 基础组合挂载 `dsh-tool-registry-native` 根注册表，Kami 不再自行安装执行器。
+- 参考资料查阅从已删除的 `ctx.tools.schemas()`、`resolve()` 和单调用 `execute()` 迁移到 `ctx.tools.getAll()` 与批量 `ctx.tools.execute({ calls })`。
+- peer 列表用 `@deepseek-ai/dsh-tool-registry-native` 取代已移除的执行器包，数量仍为十项，范围与引擎一致。
+
+本次核实的 SDK 来自本机 DSH `0.3.0-rc.1` 桌面安装包，使用安装包自带的 Node.js `24.22.3`。真实启动门禁接受 `0.3.0-rc.1`，拒绝 `0.2.2`、`0.3.0-rc.0` 和 `0.3.1-0` 及更高版本；预设引用的每个 SDK 包和十项 peer 均对照安装目录逐个存在。完整回归共 1,397 项，1,314 项通过、6 项失败、77 项跳过；6 项失败在本次修改前的同一 `main` 提交上已能复现，与 DSH 升级无关。`npm run dsh:check` 和 `npm pack --dry-run` 通过，发布包 141 个文件，不含本地数据、缓存或输出目录。
+
+本次未把插件安装到日用 DSH profile，也没有执行桌面窗口截图验收。`dsh/client.js` 未改动；真实 0.3.0 Client/Host 的 Remote 编解码和默认值由 `tests/dsh-ui-bridge.test.mjs` 覆盖，浏览器内的实际渲染仍需用户在安装后确认。
 
 ### 0.9.37 有边界兼容与 Windows 自动回归
 

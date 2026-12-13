@@ -70,7 +70,7 @@ npm pack --dry-run
 - **人机分工**：机器稿不能当作人工终稿；学习版本必须由用户激活；不要把自动结果写入正式资产库。
 - **模型与密钥**：模型调用经过 DSH 模型服务。Kami 任务模型默认跟随 DSH 会话模型，用户可在工作台单独指定并保存到本机 `runtime/model-route.json`；不得另存 API Key。不要把 API Key 写入源码、日志、测试或提交内容；历史服务版的 DPAPI 密钥文件（`data/runtime/*.dpapi`）同样不提交。
 - **运行方式**：不修改 `app.asar` 或 `node_modules`，插件安装与更新走 DSH 插件管理；不启动独立后端，不通过网络、浏览器或 shell 绕过业务工具。
-- **兼容窗口**：`engines.dsh` 与全部 DSH peer（当前 10 个）的范围必须一致。当前 `>=0.2.2-rc.2 <0.2.3-0` 不要单方面放宽；扩大范围需要真实启动与回归证据，并同步测试、`docs/compatibility-ci.md` 和 `docs/DSH.md`。
+- **兼容窗口**：`engines.dsh` 与全部 DSH peer（当前 10 个）的范围必须一致。当前 `>=0.3.0-rc.1 <0.3.1-0` 不要单方面放宽；扩大范围需要真实启动与回归证据，并同步测试、`docs/compatibility-ci.md` 和 `docs/DSH.md`。
 - **版本同步**：改 `package.json` 版本时同步 `package-lock.json`；`tests/dsh-runtime-compatibility.test.mjs` 会断言两者一致。
 - **本地产物**：`data/`、`.cache/`、`tmp/`、`outputs/`、`output/`、`.playwright-mcp/` 和 `directus/.env` 等不提交；`outputs/` 只放用户需要保留的交付物。
 

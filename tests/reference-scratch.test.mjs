@@ -19,13 +19,14 @@ async function fixture(run) {
   const { fs, close } = await workspaceFs();
   const controller = new AbortController(), agent = { session: {} };
   const ctx = { fs, workingDirectory: { get: () => cwd }, tools: {
-    schemas: () => ["bash", "pwsh", "read"].map(name => ({ name, parameters: {} })),
-    async execute({ name, arguments: args }) {
+    getAll: () => ["bash", "pwsh", "read"].map(name => ({ name, parameters: {} })),
+    async execute({ calls: [call] }) {
+      const name = call.name, args = JSON.parse(call.arguments);
       calls.push({ name, args });
-      if (name === "read") return { content: [{ type: "text", text: await readFile(args.file_path, "utf8") }] };
+      if (name === "read") return { results: [{ callId: call.id, result: { content: [{ type: "text", text: await readFile(args.file_path, "utf8") }] } }] };
       // A real child process verifies relative writes follow the dispatched workdir.
       const { stdout } = await runFile(process.execPath, ["-e", args.command], { cwd: args.workdir });
-      return { value: { exitCode: 0, stdout: { text: stdout } }, content: [{ type: "text", text: stdout }] };
+      return { results: [{ callId: call.id, result: { value: { exitCode: 0, stdout: { text: stdout } }, content: [{ type: "text", text: stdout }] } }] };
     }
   } };
   await writeFile(join(cwd, "guide.txt"), "original rules");
@@ -102,7 +103,8 @@ test("background reference commands are rejected before execution", async () => 
 
 test("cancellation inside the native executor still cleans its temporary files", async () => fixture(async ({ ctx, controller, command, create }) => {
   let scratch;
-  ctx.tools.execute = async ({ arguments: args }) => {
+  ctx.tools.execute = async ({ calls: [call] }) => {
+    const args = JSON.parse(call.arguments);
     scratch = args.workdir;
     await writeFile(join(scratch, "partial.txt"), "partial result");
     controller.abort();

@@ -21,8 +21,8 @@ async function fixture(run) {
   let workbench = await createWorkbench({ dataDirectory, modelAdapter });
   const context = { cwd, fs, human: true, signal: new AbortController().signal };
   context.referenceTools = (options) => createWorkspaceReferenceTools({ fs, workingDirectory: { get: () => cwd }, tools: {
-    schemas: () => [{ name: "read", parameters: { type: "object", properties: { file_path: { type: "string" } } } }],
-    execute: async ({ arguments: args }) => ({ content: [{ type: "text", text: await readFile(resolve(cwd, args.file_path), "utf8") }] })
+    getAll: () => [{ name: "read", parameters: { type: "object", properties: { file_path: { type: "string" } } } }],
+    execute: async ({ calls: [call] }) => ({ results: [{ callId: call.id, result: { content: [{ type: "text", text: await readFile(resolve(cwd, JSON.parse(call.arguments).file_path), "utf8") }] } }] })
   } }, { session: {} }, options, context.signal);
   try {
     const state = await workbench.workspace({ action: "bind", name: "资源编译验收" }, context);

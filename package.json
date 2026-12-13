@@ -1,6 +1,6 @@
 {
   "name": "kami-dsh",
-  "version": "0.9.76",
+  "version": "0.9.77",
   "private": true,
   "type": "module",
   "scripts": {
@@ -24,7 +24,7 @@
   },
   "engines": {
     "node": ">=24.2",
-    "dsh": ">=0.2.2-rc.2 <0.2.3-0"
+    "dsh": ">=0.3.0-rc.1 <0.3.1-0"
   },
   "dependencies": {
     "@napi-rs/canvas": "1.0.9",
@@ -82,16 +82,16 @@
     "url": "https://github.com/xiaoxinblast/kami-dsh.git"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-home-paths": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-tool-executor-native": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-bash-local": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-tool-bash": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-tool-pwsh": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-skill-filesystem": ">=0.2.2-rc.2 <0.2.3-0",
-    "@deepseek-ai/dsh-tool-skill": ">=0.2.2-rc.2 <0.2.3-0"
+    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-tool-registry-native": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-bash-local": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-tool-bash": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-tool-pwsh": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-skill-filesystem": ">=0.3.0-rc.1 <0.3.1-0",
+    "@deepseek-ai/dsh-tool-skill": ">=0.3.0-rc.1 <0.3.1-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-home-paths": {
@@ -100,7 +100,7 @@
     "@deepseek-ai/dsh-tools": {
       "optional": true
     },
-    "@deepseek-ai/dsh-tool-executor-native": {
+    "@deepseek-ai/dsh-tool-registry-native": {
       "optional": true
     },
     "@deepseek-ai/dsh-llm": {

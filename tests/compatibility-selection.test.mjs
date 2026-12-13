@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const release = version => ({ tag_name: `dsh-v${version}`, draft: false, published_at: "2026-11-18" });
-async function select(t, { releases = [release("0.2.2-rc.4")], runs = [], jobs = [], retry = false } = {}) {
+async function select(t, { releases = [release("0.3.0-rc.2")], runs = [], jobs = [], retry = false } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), "kami-release-ci-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const script = new URL("../scripts/ci/dsh-release.mjs", import.meta.url).href;
@@ -27,22 +27,22 @@ async function select(t, { releases = [release("0.2.2-rc.4")], runs = [], jobs =
 }
 
 test("selection paginates official releases and finds a newer RC on the next page", async t => {
-  const result = await select(t, { releases: [...Array.from({ length: 100 }, () => release("0.2.1")), release("0.2.2-rc.4")] });
+  const result = await select(t, { releases: [...Array.from({ length: 100 }, () => release("0.2.2")), release("0.3.0-rc.2")] });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.selection.version, "0.2.2-rc.4");
+  assert.equal(result.selection.version, "0.3.0-rc.2");
   assert.equal(result.selection.status, "test");
 });
 
 test("failed attempts deduplicate only for this plugin SHA and retry is explicit", async t => {
   const runs = [{ id: 124, head_sha: "tested-sha", html_url: "https://github.com/example/run" }];
-  const jobs = [{ name: "Windows smoke (0.2.2-rc.4)", status: "completed", conclusion: "failure" }];
+  const jobs = [{ name: "Windows smoke (0.3.0-rc.2)", status: "completed", conclusion: "failure" }];
   assert.equal((await select(t, { runs, jobs })).selection.status, "already-tested");
   assert.equal((await select(t, { runs, jobs, retry: true })).selection.status, "test");
   assert.equal((await select(t, { runs: [{ ...runs[0], head_sha: "another-sha" }], jobs })).selection.status, "test");
 });
 
 test("out-of-range release is reported needs-validation before installation", async t => {
-  const result = await select(t, { releases: [release("0.2.3-rc.1")] });
+  const result = await select(t, { releases: [release("0.3.1-rc.1")] });
   assert.equal(result.status, 1);
   assert.equal(result.selection.status, "needs-validation");
   assert.match(result.summary, /no install, activation, exemption/);

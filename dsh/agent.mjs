@@ -14,11 +14,6 @@ export async function apply(ctx) {
     ctx.plugin(await import("@deepseek-ai/dsh-skill-filesystem"), {});
     ctx.plugin(await import("@deepseek-ai/dsh-tool-skill"), {});
   }
-  if (typeof ctx.tools.presentAs === "function") ctx.effect(() => ctx.tools.presentAs("native"));
-  else {
-    const { NativeToolExecutor } = await import("@deepseek-ai/dsh-tool-executor-native");
-    ctx.tools.setExecutor(new NativeToolExecutor(ctx));
-  }
   ctx.systemPrompt.section({
     name: "kami-temporary-files",
     order: 51,

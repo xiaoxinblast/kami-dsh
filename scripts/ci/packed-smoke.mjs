@@ -20,11 +20,11 @@ try {
   assert.ok(inRange(runtime, pkg.engines.dsh));
   assert.equal(evaluatePluginCompatibility(pkg), undefined);
   const { engines, ...peerOnly } = pkg;
-  for (const version of ["0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2"]) {
+  for (const version of ["0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.99", "0.3.0"]) {
     assert.equal(evaluatePluginCompatibility(pkg, {}, version), undefined);
     assert.equal(evaluatePluginCompatibility(peerOnly, {}, version), undefined);
   }
-  for (const version of ["0.2.2-rc.1", "0.2.3-0", "0.2.3-rc.1", "0.2.3", "0.3.0"]) {
+  for (const version of ["0.2.2", "0.3.0-rc.0", "0.3.0-alpha.1", "0.3.1-0", "0.3.1", "0.4.0"]) {
     assert.equal(evaluatePluginCompatibility(pkg, {}, version)?.exempted, false);
     assert.equal(evaluatePluginCompatibility(peerOnly, {}, version)?.exempted, false);
   }
@@ -49,7 +49,7 @@ try {
   const entry = { id: "packed-kami", name: pathToFileURL(join(packageRoot, "dsh/index.mjs")).href };
   const preset = { id: "packed-kami-tools", name: pathToFileURL(join(packageRoot, "dsh/agent.mjs")).href };
   const core = [
-    ["dsh-system-prompt", {}], ["dsh-tools", {}], ["dsh-typert-registry", {}], ["dsh-llm", {}],
+    ["dsh-system-prompt", {}], ["dsh-tools", {}], ["dsh-tool-registry-native", {}], ["dsh-typert-registry", {}], ["dsh-llm", {}],
     ["dsh-session", {}], ["dsh-session-projection", {}], ["dsh-commands", {}], ["dsh-attachment", {}],
     ["dsh-fs-sandbox", { cwd: workspace, diffBasisMaxBytes: 1048576 }],
     ["dsh-working-directory", { defaultDirectory: workspace }],
@@ -70,7 +70,7 @@ try {
   assert.ok(ctx.kamiWorkbench, "the installed package must actually activate through the official Loader");
   assert.ok(await ctx.kamiWorkbench.ready);
   assert.equal(ctx.typert.local.get("kamiUi/invoke").id, "kami-dsh#kamiUi/invoke");
-  assert.deepEqual(ctx.tools.definitions().filter(t => t.name.startsWith("kami_")).map(t => t.name).sort(), ["kami_file_import", "kami_help", "kami_workbench", "kami_workspace"]);
+  assert.deepEqual(ctx.tools.getAll().filter(t => t.name.startsWith("kami_")).map(t => t.name).sort(), ["kami_file_import", "kami_help", "kami_workbench", "kami_workspace"]);
   const carrier = async host => {
     const session = host.sessions.create("synthetic-kami", { meta: { cwd: workspace } });
     const handle = await host.sessionProjections.register(modelSelectionProjectionDefinition);

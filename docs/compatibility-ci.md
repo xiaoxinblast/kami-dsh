@@ -1,6 +1,6 @@
 # DSH 有界兼容与 Windows 回归
 
-Kami `0.9.37` 的引擎与全部十项 DSH peers 统一为 `>=0.2.2-rc.2 <0.2.3-0`。这包含后续 `0.2.2` RC 和正式版，不包含 `0.2.3-0`、`0.2.3-rc.1` 或更高版本。范围内准入不等于所有未来版本已经实测。保留下界的条件是同一 tarball 在 rc.2 和 rc.3 上均通过本插件自己的隔离测试；不能借用其他插件的结果。
+Kami `0.9.77` 的引擎与全部十项 DSH peers 统一为 `>=0.3.0-rc.1 <0.3.1-0`。这包含 `0.3.0` 系列的后续 RC 和正式版，不包含 `0.3.1-0` 或更高版本。范围内准入不等于所有未来版本已经实测。下界 `0.3.0-rc.1` 已用桌面安装包自带 SDK 和真实 Host/Client 回归验证；下一补丁线必须重新评估并提交范围，不能借用其他插件的结果。
 
 本实现复用了 [RAG Memory 试点的固定提交](https://github.com/xiaoxinblast/DSH-RAG-Memory/tree/6c0ea2fb3ed4b2588b7fcceddf076407920f5b17) 的 release 选择、运行历史查重和普通 npm 隔离安装结构；实际宿主测试改为 Kami 的服务与合成文档流程。
 
@@ -42,9 +42,10 @@ Summary 和 artifact 记录 DSH 版本、插件提交 SHA、声明范围、tarba
 
 ```powershell
 npm ci --ignore-scripts --no-audit --no-fund
-./scripts/ci/windows-smoke.ps1 -Version 0.2.2-rc.2
-$archive = (Resolve-Path .cache/compatibility/0.2.2-rc.2/kami-dsh-0.9.37.tgz).Path
-./scripts/ci/windows-smoke.ps1 -Version 0.2.2-rc.3 -Archive $archive
+./scripts/ci/windows-smoke.ps1 -Version 0.3.0-rc.1
+$archive = (Resolve-Path .cache/compatibility/0.3.0-rc.1/kami-dsh-0.9.77.tgz).Path
+# 同一 tarball 验证后续 0.3.0 RC 时复用 -Archive
+./scripts/ci/windows-smoke.ps1 -Version <后续版本> -Archive $archive
 ```
 
-两个 `result.json` 的 `archiveSha256` 必须相同且均为 `passed`。`-Archive` 仅用于复用已经打好的同一包；正常 Actions 会从当前提交重新打包。测试加载器只在本测试进程解析指定的完整 SDK，不修改日用 profile 或原 SDK。
+同一 tarball 的 `result.json` 中 `archiveSha256` 必须相同且均为 `passed`。`-Archive` 仅用于复用已经打好的同一包；正常 Actions 会从当前提交重新打包。测试加载器只在本测试进程解析指定的完整 SDK，不修改日用 profile 或原 SDK。
