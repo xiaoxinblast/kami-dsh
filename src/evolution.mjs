@@ -1,5 +1,6 @@
-import { distillBatchStyleLearningWithModel, distillStyleProfileWithModel, distillUserProfileWithModel, getProviderConfig, reviewEvolutionWithModel } from "./provider.mjs";
+import { distillBatchStyleLearningWithModel, distillStyleProfileWithModel, distillUserProfileWithModel, getProviderConfig, modelCacheIdentity, reviewEvolutionWithModel } from "./provider.mjs";
 import { countStyleEvidence, getProjectStyleProfile, getQaRuns, listStyleProfiles, sampleStyleEvidence, saveStyleLearningRun, saveStyleProfile, saveUserProfile } from "./store.mjs";
+import { resultCacheKey, reuseResult } from "./result-cache.mjs";
 import { stratifyEvidenceSample } from "./evidence-sample.mjs";
 import { STYLE_DISTILL_GROWTH_WINDOW, STYLE_DISTILL_THRESHOLD, evaluateStyleDistillDecision, readStyleDistillState } from "./style-distill-gate.mjs";
 import { positiveEvidenceOnly, shapeDistillEvidence, stratifyEvidence } from "./style-delta.mjs";
@@ -186,21 +187,35 @@ export async function distillStyleProfileIfReady({
   };
 }
 
-export async function distillUserProfileIfReady(locale, { threshold = PROFILE_THRESHOLD, projectId = "" } = {}) {
+export async function distillUserProfileIfReady(locale, { threshold = PROFILE_THRESHOLD, projectId = "", force = false } = {}) {
   // 译者画像只认人工采纳证据：取样必须保证"人工采纳"不被新导入的表格证据挤掉。
   const evidence = await sampleStyleEvidence(locale, { projectId, limit: 1_000 });
   // 画像描述"这位译者会怎么写"，只能由正例构成；反例走风格规范那条线。
   const accepted = positiveEvidenceOnly(evidence).filter((item) => item.provenance === "human-accept");
   if (accepted.length < threshold) return { profile: null, acceptedCount: accepted.length, threshold };
-  const distilled = await distillUserProfileWithModel({ locale, examples: sampleEvidence(accepted).examples });
-  const profile = await saveUserProfile({ locale, projectId, ...distilled, evidenceCount: accepted.length, status: "draft" });
-  return { profile, acceptedCount: accepted.length, threshold };
+  const examples = sampleEvidence(accepted).examples;
+  const key = resultCacheKey({
+    prompt: "translator-profile-v1",
+    model: modelCacheIdentity(),
+    locale, examples
+  });
+  let savedProfile = null;
+  const reused = await reuseResult("translator-profile-v1", key, async () => {
+    const distilled = await distillUserProfileWithModel({ locale, examples });
+    savedProfile = await saveUserProfile({ locale, projectId, ...distilled, evidenceCount: accepted.length, status: "draft" });
+    return { profileId: savedProfile.id, version: savedProfile.version, status: savedProfile.status, evidenceCount: accepted.length };
+  }, { force });
+  if (reused.reused) {
+    const found = (await listStyleProfiles(locale, null, { projectId })).userProfiles.find(item => item.id === reused.value.profileId);
+    return { profile: null, acceptedCount: accepted.length, threshold, reused: true, existingProfile: { id: reused.value.profileId, ...reused.value, status: found?.status || "missing" } };
+  }
+  return { profile: savedProfile, acceptedCount: accepted.length, threshold };
 }
 
 export async function runEvolutionReview({
   locale, contentType, domain, batchId = "", projectId = "",
   threshold = DISTILL_THRESHOLD, growthWindow = DISTILL_GROWTH_WINDOW,
-  positiveLimit = 50, negativeLimit = 15, staleRounds = DEFAULT_STALE_ROUNDS
+  positiveLimit = 50, negativeLimit = 15, staleRounds = DEFAULT_STALE_ROUNDS, force = false
 }) {
   // 风格侧全部按项目口径：证据、上一版规范、池子大小都不再按作用域切；
   // QA 反例仍按本批的语体与领域取（那是质量控制资产，不属于本次项目级化范围）。
@@ -220,10 +235,19 @@ export async function runEvolutionReview({
     distilled: null,
     profile: null,
     review: null,
+    reviewReused: false,
     fallbackReasons: {}
   };
   try {
-    result.review = await reviewEvolutionWithModel({ locale, contentType, domain, qaRuns, evidence, previousProfile });
+    const key = resultCacheKey({
+      prompt: "evolution-review-v1",
+      model: modelCacheIdentity(),
+      locale, contentType, domain, qaRuns, evidence, previousProfile
+    });
+    const reused = await reuseResult("evolution-review-v1", key,
+      () => reviewEvolutionWithModel({ locale, contentType, domain, qaRuns, evidence, previousProfile }), { force });
+    result.review = reused.value;
+    result.reviewReused = reused.reused;
   } catch (error) {
     result.fallbackReasons.review = error.message;
   }
@@ -240,8 +264,9 @@ export async function runEvolutionReview({
     result.fallbackReasons.distill = error.message;
   }
   try {
-    const profileResult = await distillUserProfileIfReady(locale, { projectId });
+    const profileResult = await distillUserProfileIfReady(locale, { projectId, force });
     if (profileResult.profile) result.profile = profileResult.profile;
+    else if (profileResult.reused) result.profileReused = profileResult.existingProfile;
     else result.profilePending = { acceptedCount: profileResult.acceptedCount, threshold: profileResult.threshold };
   } catch (error) {
     result.fallbackReasons.profile = error.message;

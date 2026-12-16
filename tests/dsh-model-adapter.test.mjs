@@ -7,6 +7,7 @@ import { createModelAdapter, sessionModelRoute } from "../dsh/model-adapter.mjs"
 import { withRuntimeCall } from "../src/runtime-context.mjs";
 import { invalidateSettingsCache, saveSettings } from "../src/settings-store.mjs";
 import { summarizeModelUsage } from "../src/performance.mjs";
+import { readModelUsageLog } from "../src/model-usage-log.mjs";
 
 test("new sessions use the DSH default model and pending selections override previous requests", () => {
   let pending;
@@ -48,7 +49,7 @@ const testLlm = llm || { BlockAssembler: class {
 
 async function budgetFixture(callback) {
   const directory = await mkdtemp(join(tmpdir(), "kami-model-budget-"));
-  try { return await withRuntimeCall({ dataDirectory: directory }, async () => { invalidateSettingsCache(); await callback(); }); }
+  try { return await withRuntimeCall({ dataDirectory: directory }, async () => { invalidateSettingsCache(); return await callback(directory); }); }
   finally { invalidateSettingsCache(); await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -84,6 +85,21 @@ test("每次截断重试独立计量，缓存读写按 SDK 互斥字段计入总
     { inputTokens: 12, outputTokens: 3, cacheHitTokens: null, cacheMissTokens: null }
   ]);
   assert.deepEqual(summarizeModelUsage(trace.events), { calls: 2, inputTokens: 74, outputTokens: 8, cacheHitTokens: null, cacheMissTokens: null });
+}));
+
+test("没有性能跟踪时也把每次真实尝试写入本机用量流水，重试和缺报分别保留", () => budgetFixture(async () => {
+  saveSettings({ model: { maxTokens: 4000, retryMaxTokens: 6000 } });
+  const { adapter } = budgetAdapter([
+    { kind: "max-tokens", usage: { inputTokens: 10, cacheReadTokens: 50, outputTokens: 5 } },
+    { content: "complete", usage: { inputTokens: 12, outputTokens: 3 } }
+  ]);
+  await adapter(budgetMessages, { route: budgetRoute, requestLabel: "测试工序" });
+  const rows = readModelUsageLog();
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(row => row.status), ["truncated", "completed"]);
+  assert.deepEqual(rows[0].usage, { inputTokens: 60, outputTokens: 5, cacheHitTokens: 50, cacheMissTokens: 10 });
+  assert.deepEqual(rows[1].usage, { inputTokens: 12, outputTokens: 3, cacheHitTokens: null, cacheMissTokens: null });
+  assert.equal(rows.every(row => row.label === "测试工序" && row.model === "selected-model"), true);
 }));
 
 test("performance records the actual prepared model and effort without prompt text", () => budgetFixture(async () => {
@@ -150,6 +166,7 @@ test("disabled retry and unchanged provider caps do not repeat the same request"
     await assert.rejects(adapter(budgetMessages, { route: budgetRoute }), /截断/);
     assert.equal(requests.length, 1);
   }
+  assert.equal(readModelUsageLog().length, 2, "没有真正发出的第二轮不能记成一次模型尝试");
 }));
 
 test("transport failures retry only the failed call, discard partial output and stop after three retries", () => budgetFixture(async () => {

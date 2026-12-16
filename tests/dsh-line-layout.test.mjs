@@ -45,13 +45,21 @@ test("工作台实际初校入口共用一次有出处的查证；本地 QA、�
     assert.equal(lookups(), 1);
     const grouped = calls.filter(c => c.label === "小批翻译" || c.label === "小批校对");
     assert.deepEqual(grouped.map(c => c.label), ["小批翻译", "小批校对"]);
-    assert.ok(grouped.every(c => c.messages.at(-1).content.includes("固定标记原样保序") && c.messages.at(-1).content.includes("每行最多 6 字") && c.messages.at(-1).content.includes("排版")));
-    for (const call of grouped) {
-      assert.equal((call.messages.at(-1).content.match(/已核对本类文本的换行规定/gu) || []).length, 1);
-      assert.equal((call.messages.at(-1).content.match(/字数和行数规定同条目 s0/gu) || []).length, 2);
-    }
+    const [translationCall, proofCall] = grouped;
+    assert.ok(translationCall.messages.at(-1).content.includes("固定标记原样保序") && translationCall.messages.at(-1).content.includes("每行最多 6 字") && translationCall.messages.at(-1).content.includes("排版"));
+    assert.equal((translationCall.messages.at(-1).content.match(/已核对本类文本的换行规定/gu) || []).length, 1);
+    assert.equal((translationCall.messages.at(-1).content.match(/字数和行数规定同条目 s0/gu) || []).length, 2);
+    assert.deepEqual(proofCall.messages.slice(0, translationCall.messages.length), translationCall.messages, "校对接着原对话继续，换行规定仍在前一轮历史里");
     assert.match(grouped[1].messages.at(-1).content, /第 2 行以「，」开头/u);
     assert.ok(saved.segments.every(s => s.result.lineLayout?.rules[0]?.maxChars === 6 && s.result.stages.proofreading.status === "completed"));
+    const nextRun = await saveBatchRun({ projectId: project.id, filename: "scenario.txt", locale: "zh-CN", contentType: "dialogue", domain: "game", runState: "ready", contextBrief: { status: "ready", sections: [], documentType: { purpose: "dialogue" } }, segments: ["昼だ。\n帰ろう。", "夜だ。\n帰ろう。"].map((source, i) => ({ source, id: "n" + i, status: "pending", selected: true })) });
+    await post("/api/batch/run/" + nextRun.batchId + "/start", { projectId: project.id });
+    let nextSaved;
+    const nextDeadline = Date.now() + 15000;
+    do { await new Promise(r => setTimeout(r, 25)); nextSaved = await getBatchRun(nextRun.batchId); } while (nextSaved.runState === "running" && Date.now() < nextDeadline);
+    assert.equal(nextSaved.runState, "completed", JSON.stringify(nextSaved.segments.map(s => s.error)));
+    assert.equal(lookups(), 1, "同项目、同原件的新批次应复用已核验的换行规定，不再调用模型");
+    assert.ok(nextSaved.segments.every(s => s.result.lineLayout?.rules[0]?.maxChars === 6 && s.result.stages.proofreading.status === "completed"));
     const s = saved.segments[0], request = { projectId: project.id, batchId: run.batchId, locale: "zh-CN", source: s.source, contentType: "dialogue", domain: "game", segmentId: s.id };
     const qa = await post("/api/qa", { ...request, translation: "明天见\n，拜拜拜拜拜拜。" });
     assert.ok(qa.issues.some(i => i.type === "line_layout_length" && i.message.includes("第 2 行")));
@@ -67,5 +75,14 @@ test("工作台实际初校入口共用一次有出处的查证；本地 QA、�
     assert.equal(retry.stages.proofreading.status, "failed");
     assert.match(retry.stages.proofreading.error, /第 2 行.*「，」/u);
     assert.equal(retry.contextPack.lineLayout.rules[0].maxChars, 4);
+    badProof = false;
+    const changedModelRun = await saveBatchRun({ projectId: project.id, filename: "scenario.txt", locale: "zh-CN", contentType: "dialogue", domain: "game", runState: "ready", contextBrief: { status: "ready", sections: [], documentType: { purpose: "dialogue" } }, segments: ["昼だ。\n帰ろう。"].map(source => ({ source, id: "m0", status: "pending", selected: true })) });
+    await workbench.invoke({ method: "POST", path: "/api/batch/run/" + changedModelRun.batchId + "/start", body: { projectId: project.id } }, { ...context, modelRoute: { provider: "test", model: "layout-v2" } });
+    let modelChangedSaved;
+    const changedDeadline = Date.now() + 15000;
+    do { await new Promise(r => setTimeout(r, 25)); modelChangedSaved = await getBatchRun(changedModelRun.batchId); } while (modelChangedSaved.runState === "running" && Date.now() < changedDeadline);
+    assert.equal(modelChangedSaved.runState, "completed", JSON.stringify(modelChangedSaved.segments.map(s => s.error)));
+    assert.equal(lookups(), 3, "换模型后必须重新核对，不能沿用旧模型结果");
+    assert.equal(modelChangedSaved.segments[0].result.lineLayout?.rules[0]?.maxChars, 4);
   } finally { await workbench.close(); invalidateSettingsCache(); await rm(directory, { recursive: true, force: true }); }
 });

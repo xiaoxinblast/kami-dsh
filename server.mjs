@@ -3,7 +3,8 @@ import http from "node:http";
 import { Readable } from "node:stream";
 import { runtimeOptions, withRuntimeCall } from "./src/runtime-context.mjs";
 import { measureStage } from "./src/performance.mjs";
-import { translateMicroBatchWithModel, inspectLayoutRules } from "./src/provider.mjs";
+import { translateMicroBatchWithModel, inspectLayoutRules, modelCacheIdentity } from "./src/provider.mjs";
+import { resultCacheKey, reuseResult } from "./src/result-cache.mjs";
 import { mergeWorkspaceMemories, mergeWorkspaceTerms, taskResources, workspaceStyleGuide } from "./src/workspace-resources.mjs";
 import ExcelJS from "exceljs";
 import { createHash, randomUUID } from "node:crypto";
@@ -3078,7 +3079,17 @@ async function prepareSegmentLayout(pack, projectId, run, segment, localOnly, in
       },
       inspect: (sources, context) => {
         if (localOnly) throw new Error("换行规格需要重新查证原件，请重试该段校对后再运行本地 QA");
-        return inspectLayoutRules(sources, context, runner);
+        // 模型核对过的规则已经逐条核对过原文短引和数字，可跨批次复用；只要原件正文/版本、
+        // 文本类型、条目约束、模型或提示词版本有变化，指纹就会变并重新核对。
+        // 缺正文、需要工具证据的结果不缓存，避免把某次工具返回当成永久规则。
+        if (sources.some(source => typeof source.text !== "string")) return inspectLayoutRules(sources, context, runner);
+        const key = resultCacheKey({
+          prompt: "layout-rule-inspection-v1",
+          model: modelCacheIdentity(),
+          projectId,
+          sources, context
+        });
+        return reuseResult("layout-rule-inspection-v1", key, () => inspectLayoutRules(sources, context, runner)).then(result => result.value);
       },
       verifyVersions: originals.length ? async () => {
         if (JSON.stringify(await runner.layoutFiles()) !== JSON.stringify(originals)) throw new Error("查阅期间换行规则原件已变化，请重试本段");
@@ -4386,7 +4397,7 @@ function annotateConsistencyFindings(findings, repair, verification) {
  * 规则/模型发现、但没有证据可自动统一的问题（就是把报告里的"待核对"），
  * 再交给模型终审一次：能确定改法的做短语级替换，拿不准的写进"AI 判断保留"。
  */
-async function adjudicateRemainingFindings({ run, segments, findings, repair, assets, taskId = "", allowed = null }) {
+async function adjudicateRemainingFindings({ run, segments, findings, repair, assets, taskId = "", allowed = null, force = false }) {
   const report = taskProgressReporter(taskId);
   const repairedIndexes = new Set((repair.changed || []).map((change) => change.findingIndex));
   const unresolved = [];
@@ -4405,7 +4416,8 @@ async function adjudicateRemainingFindings({ run, segments, findings, repair, as
     decisions = await adjudicateConsistencyFindingsWithModel({
       filename: run.filename, locale: run.locale, purpose: run.contentType || "general",
       findings: inputs,
-      segments: segments.map((segment) => ({ id: segment.id, source: segment.source, translation: segment.translation }))
+      segments: segments.map((segment) => ({ id: segment.id, source: segment.source, translation: segment.translation })),
+      force
     });
   } catch (error) {
     for (const index of unresolved.slice(0, inputs.length)) repair.skipped.push({ findingIndex: index, ids: findings[index].ids, retryable: true, reason: `AI 终审失败：${error.message}` });
@@ -4472,7 +4484,7 @@ async function adjudicateRemainingFindings({ run, segments, findings, repair, as
   return { segments: segments.map((segment) => updated.get(String(segment.id || "")) || segment), repair, decisions };
 }
 
-async function runConsistencyCheck(batchId, { taskId = "", failedOnly = false } = {}) {
+async function runConsistencyCheck(batchId, { taskId = "", failedOnly = false, force = false } = {}) {
   const run = await getBatchRun(batchId);
   if (!run) throw new Error("未找到这条翻译任务");
   const retry = failedOnly ? consistencyRetryWork(run) : null;
@@ -4566,7 +4578,7 @@ async function runConsistencyCheck(batchId, { taskId = "", failedOnly = false } 
   // 剩下"待核对"的项再让 AI 终审一次：能改的按短语替换改掉，改完再出报告。
   // 自动统一被关闭、或有人工回填的批次，终审也必须一起停下。
   if (!repaired.repair.blocked) {
-    const adjudicated = await adjudicateRemainingFindings({ run, segments: repaired.segments, findings: work, repair: repaired.repair, assets, taskId, allowed });
+    const adjudicated = await adjudicateRemainingFindings({ run, segments: repaired.segments, findings: work, repair: repaired.repair, assets, taskId, allowed, force });
     repaired.segments = adjudicated.segments;
   }
   const changedIds = new Set((repaired.repair.changed || []).map((change) => String(change.segmentId)));
@@ -4654,7 +4666,7 @@ async function runConsistencyCheck(batchId, { taskId = "", failedOnly = false } 
 }
 
 /** 起一个一致性核对后台任务；同一批次已在跑时直接复用。 */
-function startConsistencyCheck(batchId, failedOnly = false) {
+function startConsistencyCheck(batchId, failedOnly = false, force = false) {
   const running = consistencyCheckTasks.get(batchId);
   if (running) return running;
   const tracked = (async () => {
@@ -4666,7 +4678,7 @@ function startConsistencyCheck(batchId, failedOnly = false) {
       locale: run.locale,
       projectId: run.projectId,
       progress: { phase: "queued", message: "已进入后台队列", total: (run.segments || []).length },
-      payload: { batchId, failedOnly }
+      payload: { batchId, failedOnly, ...(force ? { force: true } : {}) }
     });
     try {
       await attachBatchWorkflowTask(batchId, "qualityReport", task.id);
@@ -4675,7 +4687,7 @@ function startConsistencyCheck(batchId, failedOnly = false) {
       const snapshot = run.runnerOptions?.workspaceSnapshot;
       const settings = getSettings();
       const chunkResults = consistencyResultCache(run, [snapshot?.resources?.filter(r => r.purpose !== "reference"), snapshot?.guide, snapshot?.terms, snapshot?.memories?.map(m => [m.id, m.source, m.target, m.libraryId, m.linkedLibraryId]), settings.model]);
-      const outcome = await withRuntimeCall({ evidenceCache, chunkResults, followupOnly: true }, () => runConsistencyCheck(batchId, { taskId: task.id, failedOnly }));
+      const outcome = await withRuntimeCall({ evidenceCache, chunkResults, followupOnly: true }, () => runConsistencyCheck(batchId, { taskId: task.id, failedOnly, force }));
       const repairedCount = (outcome.repair?.changed || []).length;
       await updateBackgroundTaskProgress(task.id, {
         status: outcome.failures.length ? "needs_attention" : "completed",
@@ -4709,7 +4721,7 @@ function startConsistencyCheck(batchId, failedOnly = false) {
  *
  * 这一步失败不影响批次：只记一条失败任务，翻译结果照常使用。
  */
-async function runTermSurvey(batchId, { taskId = "", failedOnly = false } = {}) {
+async function runTermSurvey(batchId, { taskId = "", failedOnly = false, force = false } = {}) {
   let run = await getBatchRun(batchId);
   if (!run) throw new Error("未找到这条翻译任务");
   const previous = run.runnerOptions?.termSurvey;
@@ -4745,7 +4757,7 @@ async function runTermSurvey(batchId, { taskId = "", failedOnly = false } = {}) 
   report({ phase: "surveying", message: `正在查找标记术语的 TM 译法：0 / ${marks.length}`, percent: 10, completed: 0, total: marks.length });
   let completed = 0;
   const results = await runTaskPool(marks, async (term) => ({ ...term, tm: await resolveTermMemory({
-    term, entries: lookup.get(term.source) || [], align: resolveTermMemoryWithModel
+    term, entries: lookup.get(term.source) || [], align: items => resolveTermMemoryWithModel(items, { force })
   }) }), {
     concurrency: CONSISTENCY_CHECK_CONCURRENCY,
     onSettled: (result) => {
@@ -4909,7 +4921,7 @@ async function repairSurveyTerms(run, terms, assets, { report = () => {}, failed
 }
 
 /** 起一个术语普查后台任务；同一批次已在跑时直接复用。 */
-function startTermSurvey(batchId, failedOnly = false) {
+function startTermSurvey(batchId, failedOnly = false, force = false) {
   const running = termSurveyTasks.get(batchId);
   if (running) return running;
   const tracked = (async () => {
@@ -4921,12 +4933,12 @@ function startTermSurvey(batchId, failedOnly = false) {
       locale: run.locale,
       projectId: run.projectId,
       progress: { phase: "queued", message: "已进入后台队列", total: (run.segments || []).length },
-      payload: { batchId, failedOnly }
+      payload: { batchId, failedOnly, ...(force ? { force: true } : {}) }
     });
     try {
       await attachBatchWorkflowTask(batchId, "termSurvey", task.id);
       const evidenceCache = { batchId, guides: new Map(), snippets: new Map() };
-      const outcome = await withRuntimeCall({ evidenceCache, followupOnly: true }, () => runTermSurvey(batchId, { taskId: task.id, failedOnly }));
+      const outcome = await withRuntimeCall({ evidenceCache, followupOnly: true }, () => runTermSurvey(batchId, { taskId: task.id, failedOnly, force }));
       const total = outcome.terms.length, checked = outcome.coverage?.checkedTerms ?? total;
       const pending = Number(outcome.coverage?.pendingRepairs) || 0;
       await updateBackgroundTaskProgress(task.id, {
@@ -5178,7 +5190,7 @@ function startBatchWorker(batchId, backgroundTaskId = "", segmentIds = null) {
       // 失败段重试补齐后，runner 不会再走「整批完成」的回调；这里补一次交付前闭环
       // （一致性 + 术语普查），否则重试完成的批次永远没有质量报告与术语普查。
       const complete = (run.segments || []).every((segment) => segment.selected === false
-        || (segment.status === "done" && String(segment.translation || "").trim()));
+        || (segment.status === "done" && String(segment.translation || "").trim() && segmentWorkflowComplete(segment.result?.stages)));
       if (complete) void finalizeBatchWorkflow(run.batchId).catch((error) => console.error(`[Kami] 批次 ${run.batchId} 收尾失败`, error));
     }
     return run;
@@ -6672,7 +6684,8 @@ async function apiHandler(req, res, url) {
       growthWindow: getSettings().learning.styleDistillGrowthWindow,
       positiveLimit: getSettings().learning.distillPositiveSamples,
       negativeLimit: getSettings().learning.distillNegativeSamples,
-      staleRounds: getSettings().learning.ruleStaleRounds
+      staleRounds: getSettings().learning.ruleStaleRounds,
+      force: body.force === true
     });
     return json(res, 200, result);
   }
@@ -7912,7 +7925,7 @@ async function apiHandler(req, res, url) {
       const alreadyRunning = consistencyCheckTasks.has(batchId);
       if (body.failedOnly && body.projectId !== run.projectId) return json(res, 404, { error: "未找到当前项目的批次任务" });
       if (body.failedOnly && !consistencyRetryWork(run).count) return json(res, 200, { count: 0, message: "没有可定位的一致性失败项" });
-      if (!alreadyRunning) startConsistencyCheck(batchId, body.failedOnly === true).catch((error) => console.error("[Kami] 一致性核对任务异常", error));
+      if (!alreadyRunning) startConsistencyCheck(batchId, body.failedOnly === true, body.force === true).catch((error) => console.error("[Kami] 一致性核对任务异常", error));
       return json(res, 202, { batchId, pending: true, alreadyRunning });
     }
     return json(res, 405, { error: "不支持的方法" });
@@ -7930,7 +7943,7 @@ async function apiHandler(req, res, url) {
     if (body.failedOnly && (!body.projectId || body.projectId !== run.projectId || !run.runnerOptions?.termSurvey?.repair?.verifiedMemoryOnly)) return json(res, 409, { error: "没有可定位的术语失败记录" });
     if (body.failedOnly && !(run.runnerOptions.termSurvey.repair.skipped?.length || run.runnerOptions.termSurvey.terms.some(t => t.tm?.status === "failed"))) return json(res, 200, { count: 0, message: "没有待重试的术语" });
     if (body.failedOnly && run.segments.some(segment => segment.accepted)) return json(res, 409, { error: "批次已含人工终稿，无法自动修订" });
-    if (!alreadyRunning) startTermSurvey(batchId, body.failedOnly === true).catch((error) => console.error("[Kami] 术语普查任务异常", error));
+      if (!alreadyRunning) startTermSurvey(batchId, body.failedOnly === true, body.force === true).catch((error) => console.error("[Kami] 术语普查任务异常", error));
     return json(res, 202, { batchId, pending: true, alreadyRunning });
   }
   if (req.method === "POST" && /^\/api\/batch\/run\/[^/]+\/pause$/u.test(url.pathname)) {

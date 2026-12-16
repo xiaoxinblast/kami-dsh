@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { getSettings } from "../src/settings-store.mjs";
 import { measureStage, tokenCounts } from "../src/performance.mjs";
+import { recordModelUsage } from "../src/model-usage-log.mjs";
+import { runtimeOptions } from "../src/runtime-context.mjs";
 
 export function sessionModelRoute(ctx, agent) {
   const selected = agent?.model?.current?.();
@@ -18,6 +20,15 @@ function reportReasoning(options, assembler, attempt, status) {
   } catch {
     // 未闭合的未知块会抛错：这种流本来也没有可用的思考。
   }
+}
+
+/** 把 SDK 分开的单边用量折回总输入；未上报保持 null，不当作 0。 */
+function assembledUsage(assembler) {
+  const u = assembler?.usage;
+  const input = u?.totalTokens != null && u?.outputTokens != null ? u.totalTokens - u.outputTokens
+    : u?.inputTokens != null ? u.inputTokens + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0) : null;
+  return tokenCounts(input, u?.outputTokens, u?.cacheReadTokens,
+    u?.cacheReadTokens != null && input != null ? input - u.cacheReadTokens : null);
 }
 
 /** Convert the existing prompt protocol to DSH's provider-neutral message stream. */
@@ -51,24 +62,24 @@ export function createModelAdapter(ctx, llm) {
     const retryDelays = [1000, 2000, 4000];
     let usage, truncated, transportRetries = 0;
     for (let attempt = 1; ; attempt += 1) {
+      const attemptStarted = Date.now();
       const signal = AbortSignal.any([options.signal || new AbortController().signal, AbortSignal.timeout(options.timeoutMs || 120_000)]);
       signal.throwIfAborted();
       let prepared, assembler;
+      let attemptFailed = false;
+      let dispatched = false;
       try {
         prepared = await ctx.llm.prepareCall(config, signal);
         if (truncated && !(prepared.config.maxTokens > truncated.details.maxTokens)) break;
         assembler = new llm.BlockAssembler();
+        dispatched = true;
         await measureStage("model", async event => {
           try {
             for await (const chunk of prepared.stream({ ...prepared.config, messages: converted, ...(tools.length ? { tools } : {}), signal })) assembler.push(chunk);
             signal.throwIfAborted();
           } finally {
             if (event) {
-              const u = assembler.usage;
-              const input = u?.totalTokens != null && u.outputTokens != null ? u.totalTokens - u.outputTokens
-                : u?.inputTokens != null ? u.inputTokens + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0) : null;
-              event.usage = tokenCounts(input, u?.outputTokens, u?.cacheReadTokens,
-                u?.cacheReadTokens != null && input != null ? input - u.cacheReadTokens : null);
+              event.usage = assembledUsage(assembler);
               if (["max-tokens", "error", "aborted"].includes(assembler.finish?.kind)) event.status = "failed";
             }
           }
@@ -78,6 +89,7 @@ export function createModelAdapter(ctx, llm) {
           throw Object.assign(new Error(`${label}：${failure?.message || "DSH 模型调用中断或失败"}`), { code: assembler.finish.kind === "aborted" ? "ABORTED" : failure?.code });
         }
       } catch (error) {
+        attemptFailed = true;
         if (signal.aborted) {
           reportReasoning(options, assembler, attempt, "failed");
           throw new Error(`${label}${options.signal?.aborted ? "已取消" : `超过 ${Math.round((options.timeoutMs || 120_000) / 1000)} 秒，调用超时`}（${prepared?.config.model || config.model}，输出上限 ${prepared?.config.maxTokens ?? "提供商默认"}）`, { cause: error });
@@ -94,6 +106,20 @@ export function createModelAdapter(ctx, llm) {
         await delay(retryDelays[transportRetries++], undefined, { signal: options.signal });
         continue;
       } finally {
+        const finishKind = assembler?.finish?.kind;
+        if (dispatched || attemptFailed) {
+          recordModelUsage({
+            label,
+            task: runtimeOptions().thinkingContext?.stage || "",
+            provider: prepared?.config.provider ?? config.provider,
+            model: prepared?.config.model ?? config.model,
+            reasoningEffort: prepared?.config.reasoningEffort ?? config.reasoningEffort,
+            attempt,
+            status: attemptFailed || ["error", "aborted"].includes(finishKind) ? "failed" : finishKind === "max-tokens" ? "truncated" : "completed",
+            durationMs: Date.now() - attemptStarted,
+            usage: assembledUsage(assembler)
+          });
+        }
         if (assembler?.usage) {
           usage ??= {};
           for (const [key, value] of Object.entries(assembler.usage)) if (typeof value === "number") usage[key] = (usage[key] || 0) + value;

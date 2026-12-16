@@ -19,6 +19,7 @@ import { measureStage, tokenCounts } from "./performance.mjs";
 import { recordModelThinking } from "./model-thinking.mjs";
 import { jaZhGuidance, VERIFICATION_GUIDANCE } from "./ja-zh-guidance.mjs";
 import { logWarn } from "./logger.mjs";
+import { resultCacheKey, reuseResult } from "./result-cache.mjs";
 
 const loadedProvider = runtimeOptions().embedded ? { config: {}, persistence: { mode: "dsh", persisted: false } } : loadProviderConfig();
 let persistence = loadedProvider.persistence;
@@ -148,6 +149,26 @@ export function getProviderConfig() {
     embeddingApiKeyConfigured: Boolean(runtimeConfig.embeddingApiKey),
     embeddingApiKey: undefined,
     persistence
+  };
+}
+
+/** 结果复用指纹里的模型身份；只含路由和能力开关，不含密钥。 */
+export function modelCacheIdentity(config = runtimeConfig) {
+  const runtime = runtimeOptions();
+  const route = runtime.modelRoute;
+  if (runtime.modelAdapter && route?.provider && route?.model) {
+    return {
+      provider: String(route.provider),
+      model: String(route.model),
+      reasoningEffort: String(route.reasoningEffort || config.reasoningEffort || "")
+    };
+  }
+  return {
+    protocol: normalizeProviderProtocol(config.protocol),
+    baseUrl: String(config.baseUrl || "").replace(/\/+$/u, ""),
+    model: String(config.model || ""),
+    thinking: String(config.thinking || ""),
+    reasoningEffort: String(config.reasoningEffort || "")
   };
 }
 
@@ -427,33 +448,36 @@ function formatTermEntries(terms = []) {
 
 export function contextPackText(contextPack = {}, purpose = "review") {
   const pack = projectContextPack(contextPack, purpose);
-  const lines = [];
-  if (contextPack.allowLineReflow) lines.push(reflowGuidance);
-  if (contextPack.lineLayout) lines.push(formatLineLayout(contextPack.lineLayout));
-  lines.push(`目标语言：${pack.targetLanguage || pack.targetLocale || ""}`);
-  lines.push(`内容用途：${pack.contentTypeLabel || pack.contentType || "general"}｜语体要求：${pack.register || ""}`);
-  if (pack.styleProfile?.contentTypeDirective) lines.push(`本语体写作口径：${pack.styleProfile.contentTypeDirective}`);
+  // 同一批审校共用语言、风格与人工指南；逐条的换行、术语、语境和原文一律放在后面，
+  // 免得某一行的版式或术语把后面整段共用规范顶出可复用前缀。
+  const shared = [];
+  shared.push(`目标语言：${pack.targetLanguage || pack.targetLocale || ""}`);
+  shared.push(`内容用途：${pack.contentTypeLabel || pack.contentType || "general"}｜语体要求：${pack.register || ""}`);
+  if (pack.styleProfile?.contentTypeDirective) shared.push(`本语体写作口径：${pack.styleProfile.contentTypeDirective}`);
   if (pack.styleProfile) {
-    lines.push(`项目风格规范：${pack.styleProfile.name || ""} v${pack.styleProfile.version || 1}`);
-    for (const rule of pack.styleProfile.rules || []) lines.push(`· ${rule}`);
+    shared.push(`项目风格规范：${pack.styleProfile.name || ""} v${pack.styleProfile.version || 1}`);
+    for (const rule of pack.styleProfile.rules || []) shared.push(`· ${rule}`);
   }
   const guide = formatStyleGuide(pack.userProfile);
-  if (guide) lines.push(`人工风格指南（优先级最高，与其它风格规则冲突时以它为准）：\n${guide}`);
+  if (guide) shared.push(`人工风格指南（优先级最高，与其它风格规则冲突时以它为准）：\n${guide}`);
+  const variable = [];
+  if (contextPack.allowLineReflow) variable.push(reflowGuidance);
+  if (contextPack.lineLayout) variable.push(formatLineLayout(contextPack.lineLayout));
   const briefText = formatDocumentBrief(pack.documentBrief);
-  if (briefText) lines.push(`文件语境：\n${briefText}`);
+  if (briefText) variable.push(`文件语境：\n${briefText}`);
   const reviewTerms = [...(pack.requiredTerms || []), ...(pack.preferredTerms || [])].filter((term, index, list) => list.findIndex((other) => other.source === term.source && other.target === term.target) === index);
-  if (reviewTerms.length) lines.push(`项目术语：${formatTermEntries(reviewTerms)}`);
-  if (pack.workingTerms?.length) lines.push(`本文件工作术语（优先级低于主术语库；未经人工或主 / 参考 TM 核实，仅供语境参考；不得强制套用，也不得用短词覆盖长词、改变词义或遗漏信息）：${JSON.stringify(pack.workingTerms)}`);
+  if (reviewTerms.length) variable.push(`项目术语：${formatTermEntries(reviewTerms)}`);
+  if (pack.workingTerms?.length) variable.push(`本文件工作术语（优先级低于主术语库；未经人工或主 / 参考 TM 核实，仅供语境参考；不得强制套用，也不得用短词覆盖长词、改变词义或遗漏信息）：${JSON.stringify(pack.workingTerms)}`);
   const examples = segmentReferenceText(pack);
-  if (examples) lines.push(examples);
-  if (pack.protectedTokens?.length) lines.push(`必须原样保留：${JSON.stringify(pack.protectedTokens)}`);
-  if (pack.factSchema?.facts?.length || pack.factSchema?.limits?.length) lines.push(`事实锚点：${JSON.stringify(pack.factSchema)}`);
-  if (pack.translationReferences?.length) lines.push(`历史译例：${JSON.stringify(pack.translationReferences)}`);
-  if (pack.qaGuidance?.length) lines.push(`历史 AIQA 反例：${JSON.stringify(pack.qaGuidance)}`);
+  if (examples) variable.push(examples);
+  if (pack.protectedTokens?.length) variable.push(`必须原样保留：${JSON.stringify(pack.protectedTokens)}`);
+  if (pack.factSchema?.facts?.length || pack.factSchema?.limits?.length) variable.push(`事实锚点：${JSON.stringify(pack.factSchema)}`);
+  if (pack.translationReferences?.length) variable.push(`历史译例：${JSON.stringify(pack.translationReferences)}`);
+  if (pack.qaGuidance?.length) variable.push(`历史 AIQA 反例：${JSON.stringify(pack.qaGuidance)}`);
   const neighbor = formatNeighborContext(pack.neighborContext || {});
-  if (neighbor && neighbor !== "无") lines.push(`文档上下文（仅用于理解，不得翻译进结果）：\n${neighbor}`);
-  lines.push(`当前原文：\n${pack.source}`);
-  return lines.join("\n");
+  if (neighbor && neighbor !== "无") variable.push(`文档上下文（仅用于理解，不得翻译进结果）：\n${neighbor}`);
+  variable.push(`当前原文：\n${pack.source}`);
+  return [...shared, ...variable].join("\n");
 }
 
 export function packPrompt(contextPack, { includeStable = true, batch = false, part = "all", guideReady = false, layoutFrom = "" } = {}) {
@@ -977,7 +1001,8 @@ export async function chatWithTools(messages, config = runtimeConfig, {
   ...options
 } = {}) {
   if (typeof executeTool !== "function" || !tools.length) {
-    return { content: await chat(messages, config, options), toolResults: [] };
+    const content = await chat(messages, config, options);
+    return { content, toolResults: [], transcript: [...messages, { role: "assistant", content }] };
   }
   const conversation = [...messages];
   const toolResults = [];
@@ -1012,7 +1037,11 @@ export async function chatWithTools(messages, config = runtimeConfig, {
       // 以前这种情况只会返回空 content，调用方分不清"模型给了空译文"和"根本没答"。
       if (round === lastRound) exhausted = true;
     }
-    return { content, toolResults, exhausted, messages: conversation, ...(conversation.some((message) => message.nativeContent) ? { nativeMessages: conversation } : {}) };
+    return {
+      content, toolResults, exhausted, messages: conversation,
+      ...(!exhausted ? { transcript: [...conversation, { role: "assistant", content }] } : {}),
+      ...(conversation.some((message) => message.nativeContent) ? { nativeMessages: conversation } : {})
+    };
   } finally { await disposeTools?.(); }
 }
 
@@ -1180,30 +1209,75 @@ async function chatWithQaReferences(messages, options, session, config = runtime
 }
 
 async function sendQaRequest(messages, options, session, config) {
-  const runner = session?.toolRunner;
-  if (runner?.guideOnly) {
-    const guides = await prepareQaGuides(runner, session.contextPack);
-    return chat([...messages.slice(0, -1), { role: "user", content: guides }, messages.at(-1)], config, options);
-  }
-  if (!runner?.tools?.length) return chat(messages, config, options);
-  if (session.contextPack && runner.prepareEvidence && !session.guideBlocks) {
-    session.guideBlocks = await prepareQaGuides(runner, session.contextPack);
-  }
-  const guides = session.guideBlocks?.length ? [{ role: "user", content: session.guideBlocks }] : [];
-  const evidence = session.messages?.length ? [{ role: "user", content: "以下工具证据已在当前这一段的本轮处理中实际读取，可直接用于当前校对或修订，无需重复读取；有新的疑点时仍可按需查阅原件或联网查证。" }, ...session.messages] : [];
-  const result = await chatWithTools([...messages.slice(0, -1), ...guides, ...evidence, messages.at(-1)], config, {
+  return (await sendQaConversation(messages, options, session, config)).content;
+}
+
+/** 模型、路由和工具声明决定一段对话能否原样续接；不保存密钥。 */
+function conversationKey(config, tools = []) {
+  const route = runtimeOptions().modelRoute;
+  const model = route?.provider && route?.model
+    ? { provider: route.provider, model: route.model, reasoningEffort: route.reasoningEffort || "" }
+    : { protocol: normalizeProviderProtocol(config.protocol), baseUrl: config.baseUrl || "", model: config.model || "" };
+  return JSON.stringify({ model, tools });
+}
+
+async function runQaWithTools(outgoing, options, session, config, runner, key) {
+  const toolOptions = {
     ...options,
     tools: runner.tools,
     maxRounds: runner.maxRounds ?? 4,
     executeTool: runner.execute,
     assertReady: runner.assertReady,
-    disposeTools: runner.dispose,
     onActivity: runner.onActivity
-  });
-  runner.assertReady?.();
-  session.messages = retainedEvidence(result.messages);
-  if (!result.exhausted) return result.content;
-  return chat([...result.messages, { role: "user", content: "工具轮次已用完。请根据已返回的原件证据完成当前任务，只输出要求的最终结果，不要再调用工具。" }], config, options);
+  };
+  try {
+    const first = await chatWithTools(outgoing, config, toolOptions);
+    runner.assertReady?.();
+    session.messages = retainedEvidence(first.messages);
+    if (!first.exhausted) return { content: first.content, transcript: first.transcript, key, messages: first.messages };
+    // 工具预算用完时仍保留原工具声明，只在末尾追加要求。删掉声明会让之前的输入前缀全部失效。
+    const reminder = "工具轮次已用完。请根据已返回的原件证据完成当前任务，只输出要求的最终结果，不要再调用工具。";
+    const continued = await chatWithTools([...first.messages, { role: "user", content: reminder }], config, { ...toolOptions, maxRounds: 0 });
+    runner.assertReady?.();
+    session.messages = retainedEvidence(continued.messages);
+    if (!continued.exhausted) return { content: continued.content, transcript: continued.transcript, key, messages: continued.messages };
+    // 模型仍坚持调用工具时，才另起一次不带工具的请求；这次不再复用上面的前缀。
+    const finalInput = [...continued.messages, { role: "user", content: "工具轮次已用完，请直接根据已返回的证据完成当前任务，只输出要求的最终结果，不要再调用工具。" }];
+    const content = await chat(finalInput, config, options);
+    return { content, transcript: [...finalInput, { role: "assistant", content }], key, messages: continued.messages };
+  } finally {
+    await runner.dispose?.();
+  }
+}
+
+async function sendQaConversation(messages, options, session, config = runtimeConfig, { transcript = null } = {}) {
+  const runner = session?.toolRunner;
+  const tools = runner?.tools || [];
+  const key = conversationKey(config, tools);
+  const finalTurn = (content, list) => ({ content, transcript: [...list, { role: "assistant", content }], key, messages: list });
+  if (transcript) {
+    if (!tools.length) {
+      const content = await chat(transcript, config, options);
+      return finalTurn(content, transcript);
+    }
+    return runQaWithTools(transcript, options, session, config, runner, key);
+  }
+  if (runner?.guideOnly) {
+    const guides = await prepareQaGuides(runner, session.contextPack);
+    const outgoing = [...messages.slice(0, -1), { role: "user", content: guides }, messages.at(-1)];
+    const content = await chat(outgoing, config, options);
+    return finalTurn(content, outgoing);
+  }
+  if (!tools.length) {
+    const content = await chat(messages, config, options);
+    return finalTurn(content, messages);
+  }
+  if (session.contextPack && runner.prepareEvidence && !session.guideBlocks) {
+    session.guideBlocks = await prepareQaGuides(runner, session.contextPack);
+  }
+  const guides = session.guideBlocks?.length ? [{ role: "user", content: session.guideBlocks }] : [];
+  const evidence = session.messages?.length ? [{ role: "user", content: "以下工具证据已在当前这一段的本轮处理中实际读取，可直接用于当前校对或修订，无需重复读取；有新的疑点时仍可按需查阅原件或联网查证。" }, ...session.messages] : [];
+  return runQaWithTools([...messages.slice(0, -1), ...guides, ...evidence, messages.at(-1)], options, session, config, runner, key);
 }
 
 export function isEmbeddingConfigured() {
@@ -1462,7 +1536,7 @@ export async function distillUserProfileWithModel({ locale, examples }) {
         + `输出严格 JSON：{"name":"名称","instructions":"详实规则","examples":[{"type":"positive|negative","source":"原文","target":"译文或反例","reason":"原因"}]}`
     },
     { role: "user", content: JSON.stringify({ locale, examples: examples.slice(0, 30) }) }
-  ]);
+  ], runtimeConfig, { requestLabel: "译者画像生成" });
   const match = content.match(/\{[\s\S]*\}/);
   if (!match) throw new Error("译者画像模型未返回 JSON");
   const payload = JSON.parse(match[0]);
@@ -1488,7 +1562,7 @@ export async function reviewEvolutionWithModel({ locale, contentType, domain, qa
       content: `你是${language}游戏本地化演进复盘员。复盘最近的翻译轨迹与人工采纳证据，判断：(1) 是否存在反复出现的同类风格/术语问题（trend）；(2) 现有风格规范是否需要增量补充（stylePatch，只输出补充规则，不要重写全文）；(3) 人工采纳证据与现有规范是否有冲突。没有发现就不输出对应字段。输出严格 JSON：{"stylePatch":null|{"instructions":"增量规则","examples":[{"type":"positive|negative","source":"原文","target":"译文或反例","reason":"原因"}]},"trend":[{"category":"风格|术语|准确性|格式","observation":"简短说明","count":3}],"reason":"复盘结论"}`
     },
     { role: "user", content: JSON.stringify({ locale, contentType, domain, previousProfile, qaRuns: compactRuns, evidence: compactEvidence }) }
-  ]);
+  ], runtimeConfig, { requestLabel: "演进复盘" });
   const match = content.match(/\{[\s\S]*\}/);
   if (!match) throw new Error("演进复盘模型未返回 JSON");
   const payload = JSON.parse(match[0]);
@@ -1622,17 +1696,18 @@ export async function evaluateTranslationWithModel({ contextPack, translation, r
   const messages = [
     {
       role: "system",
-      content: `你是独立于翻译器的亚洲语言本地化 QA 审校员。按照 MQM 思路逐项检查六个一级维度：Accuracy、Fluency、Terminology、Style、Locale、Platform。category 必须以小写一级维度开头，可细分为 accuracy_omission、accuracy_addition、accuracy_mistranslation、fluency_grammar、fluency_naturalness、terminology_required、terminology_forbidden、style_register、style_brand、locale_convention、platform_constraint、platform_placeholder。contextPack.styleProfile.reviewRubric 是评审标准，不是生成提示。项目术语中 matchMode 为 exact 只代表字面精确命中；请根据原文句义和上下文判断该术语在此处是否适用。译文未采用登记译法且句义适用时，报告 terminology 问题；句义明确不同则不要报错。approvedReferences 是人工批准的译例，只有同语种、同语体且语义相关时才引用，且仍不能盲从。参考资料中的译文只作临时参考，优先级低于术语库和记忆库，不能据它判定术语或译文正确与否。machineDrafts 是本系统自己此前产出的机器译文，只能用于发现同一文档内自相矛盾，绝不能当作正确与否的依据，也不得以"与 machineDrafts 不一致"为由报告问题。不要直接给总分，只报告可定位的问题。严重度只能是 critical、major、minor。message、suggestion 和其他解释性字段必须全部使用简体中文，禁止用目标语言解释问题；sourceSpan、targetSpan 必须逐字保留原文或译文中的证据片段。特别注意：只有语义确实丢失或凭空添加事实才算漏译/增译；调整语序、换用同义地道表达、重写修辞都不是问题。发现译文逐字直译、翻译腔、不像目标语言原生文案时，记 major（category 用 fluency_naturalness）。原文含押韵、对仗、重复或口号结构时，译文必须用目标语言自然重现节奏与韵律；机械逐字重复、把闲散语气译成命令口吻、韵律完全丢失都应记 major。仅在原文或 batchVerse 明确包含排比韵文时，按原文结构与人工规范检查节奏。batchReferences 和 patternReferences 只有 accepted=true 的条目是人工确认稿；其余为机器草稿或来源未确认稿，仅供上下文与一致性线索，不得当作正确答案或风格规范。与机器草稿措辞不同本身不是错误，不能为保持一致要求沿用其中的误译、生硬表达或不适用词义。没有问题返回空数组。输出严格 JSON：{"issues":[{"severity":"major","category":"accuracy_omission","sourceSpan":"原文片段","targetSpan":"译文片段","message":"简体中文问题原因","suggestion":"简体中文可执行修订意见","evidenceMemoryId":"可选ID","confidence":0.9}]}` + (contextPack.allowLineReflow ? reflowGuidance + "按完整译文核对每句信息是否传达。只涉及普通折行差异时返回空问题列表。" : "")
+      content: `你是独立于翻译器的亚洲语言本地化 QA 审校员。按照 MQM 思路逐项检查六个一级维度：Accuracy、Fluency、Terminology、Style、Locale、Platform。category 必须以小写一级维度开头，可细分为 accuracy_omission、accuracy_addition、accuracy_mistranslation、fluency_grammar、fluency_naturalness、terminology_required、terminology_forbidden、style_register、style_brand、locale_convention、platform_constraint、platform_placeholder。contextPack.styleProfile.reviewRubric 是评审标准，不是生成提示。项目术语中 matchMode 为 exact 只代表字面精确命中；请根据原文句义和上下文判断该术语在此处是否适用。译文未采用登记译法且句义适用时，报告 terminology 问题；句义明确不同则不要报错。approvedReferences 是人工批准的译例，只有同语种、同语体且语义相关时才引用，且仍不能盲从。参考资料中的译文只作临时参考，优先级低于术语库和记忆库，不能据它判定术语或译文正确与否。machineDrafts 是本系统自己此前产出的机器译文，只能用于发现同一文档内自相矛盾，绝不能当作正确与否的依据，也不得以"与 machineDrafts 不一致"为由报告问题。不要直接给总分，只报告可定位的问题。严重度只能是 critical、major、minor。message、suggestion 和其他解释性字段必须全部使用简体中文，禁止用目标语言解释问题；sourceSpan、targetSpan 必须逐字保留原文或译文中的证据片段。特别注意：只有语义确实丢失或凭空添加事实才算漏译/增译；调整语序、换用同义地道表达、重写修辞都不是问题。发现译文逐字直译、翻译腔、不像目标语言原生文案时，记 major（category 用 fluency_naturalness）。原文含押韵、对仗、重复或口号结构时，译文必须用目标语言自然重现节奏与韵律；机械逐字重复、把闲散语气译成命令口吻、韵律完全丢失都应记 major。仅在原文或 batchVerse 明确包含排比韵文时，按原文结构与人工规范检查节奏。batchReferences 和 patternReferences 只有 accepted=true 的条目是人工确认稿；其余为机器草稿或来源未确认稿，仅供上下文与一致性线索，不得当作正确答案或风格规范。与机器草稿措辞不同本身不是错误，不能为保持一致要求沿用其中的误译、生硬表达或不适用词义。没有问题返回空数组。输出严格 JSON：{"issues":[{"severity":"major","category":"accuracy_omission","sourceSpan":"原文片段","targetSpan":"译文片段","message":"简体中文问题原因","suggestion":"简体中文可执行修订意见","evidenceMemoryId":"可选ID","confidence":0.9}]}`
     },
     {
       role: "user",
       content: [
         contextPackText(contextPack, "review"),
         strictFocus,
+        ...(contextPack.allowLineReflow ? [`复核口径：${reflowGuidance}按完整译文核对每句信息是否传达。只涉及普通折行差异时返回空问题列表。`] : []),
         `待审译文：\n${translation}`,
         `人工批准译例（只有同语种、同用途且语义相关时才可引用，且不能盲从）：${JSON.stringify(references.slice(0, 5))}`,
         `本系统此前的机器译文（只能用于发现同一文档内自相矛盾，不得当作正确与否的依据）：${JSON.stringify(machineDrafts.slice(0, 3))}`,
-        `历史反例：${JSON.stringify(qaCases.slice(0, 3))}`
+        ...(qaCases.length && !contextPack.qaGuidance?.length ? [`历史反例：${JSON.stringify(qaCases.slice(0, 3))}`] : [])
       ].join("\n\n")
     }
   ];
@@ -1663,9 +1738,10 @@ export async function evaluateTranslationWithModel({ contextPack, translation, r
         role: "user",
         content: [
           contextPackText(contextPack, "review"),
+          ...(contextPack.allowLineReflow ? [`复核口径：${reflowGuidance}按完整译文核对每句信息是否传达。只涉及普通折行差异时返回空问题列表。`] : []),
           `待审译文：\n${translation}`,
           `人工批准译例：${JSON.stringify(references.slice(0, 3))}`,
-          `历史反例：${JSON.stringify(qaCases.slice(0, 2))}`
+          ...(qaCases.length && !contextPack.qaGuidance?.length ? [`历史反例：${JSON.stringify(qaCases.slice(0, 2))}`] : [])
         ].join("\n\n")
       }
     ], { temperature: 0, seed, onSeedUnsupported, timeoutMs: 60_000, maxTokens: 1600, requestLabel: "AIQA 行式降级", onUsage }, session);
@@ -1694,16 +1770,18 @@ export async function evaluateTranslationWithModel({ contextPack, translation, r
  */
 export async function evaluateAutoQaWithModel({ source, translation, locale, contentType = "general", domain = "general", styleProfile = null, matches = [], references = [], machineDrafts = [], qaCases = [], evidence = [], onUsage = null, toolRunner = null }) {
   const evidencePayload = {
-    source, translation, locale, contentType, domain,
-    multiSentence: String(source).includes("\n"),
-    terminology: matches,
+    // 同一批审校共用这些规则与译例；逐条原文、译文和术语放在最后，才能共享已缓存的开头。
+    locale, contentType, domain,
     styleProfile: styleProfile ? { name: styleProfile.name, version: styleProfile.version, instruction: styleProfile.instruction, reviewRubric: styleProfile.reviewRubric || null, examples: styleProfile.examples } : null,
     // approvedReferences 是唯一可以充当"标准"的一档；machineDrafts 只是本系统
     // 自己此前的输出，拿它当依据会让一次错误在下一次评审里变成规范。
     approvedReferences: references.slice(0, 5),
-    machineDrafts: machineDrafts.slice(0, 3),
     qaCases: qaCases.slice(0, 3),
-    evidence: evidence.slice(0, 6)
+    evidence: evidence.slice(0, 6),
+    multiSentence: String(source).includes("\n"),
+    terminology: matches,
+    source, translation,
+    machineDrafts: machineDrafts.slice(0, 3)
   };
   const messages = [
     {
@@ -1736,21 +1814,9 @@ severity 只能是 critical、major、minor；dimension 只能是 basic、fideli
   let reviewMessages = messages;
   let content;
   if (toolRunner?.tools?.length) {
-    const result = await chatWithTools(messages, runtimeConfig, {
-      ...qaOptions,
-      tools: toolRunner.tools,
-      maxRounds: toolRunner.maxRounds ?? 4,
-      executeTool: toolRunner.execute,
-      assertReady: toolRunner.assertReady,
-      disposeTools: toolRunner.dispose,
-      onActivity: toolRunner.onActivity
-    });
-    toolRunner.assertReady?.();
-    reviewMessages = result.messages || messages;
-    content = result.exhausted ? await chat([
-      ...reviewMessages,
-      { role: "user", content: "工具轮次已用完。请根据已返回的原件证据完成审校，只输出要求的 JSON，不要再调用工具。" }
-    ], runtimeConfig, qaOptions) : result.content;
+    const turn = await runQaWithTools(messages, qaOptions, {}, runtimeConfig, toolRunner, conversationKey(runtimeConfig, toolRunner.tools));
+    reviewMessages = turn.transcript ? turn.transcript.slice(0, -1) : turn.messages || messages;
+    content = turn.content;
   } else content = await chat(messages, runtimeConfig, qaOptions);
   let payload;
   let lastFormatError = "";
@@ -2164,7 +2230,7 @@ export async function reviseTranslationWithQa({ contextPack, translation, issues
         `当前译文：\n${translation}`,
         `必须修复的问题：${JSON.stringify(issues)}`,
         `人工批准译例：${JSON.stringify(references.slice(0, 5))}`,
-        `历史反例：${JSON.stringify(qaCases.slice(0, 3))}`
+        ...(qaCases.length && !contextPack.qaGuidance?.length ? [`历史反例：${JSON.stringify(qaCases.slice(0, 3))}`] : [])
       ].join("\n\n")
     }
   ], { temperature: 0.15, timeoutMs: 75_000, requestLabel: "AIQA 修订", seed, onSeedUnsupported, onUsage }, referenceSession || { toolRunner });
@@ -2497,22 +2563,53 @@ export async function checkBatchConsistencyWithModel({ filename = "", locale = "
  * 一致性核对后的 AI 终审：没有证据可自动统一的"待核对"项，交给模型逐条决定改不改。
  * 只允许短语级替换；解析层会限制 finding 序号与段落 id，越界整条丢弃。
  */
-export async function adjudicateConsistencyFindingsWithModel({ filename = "", locale = "zh-CN", purpose = "general", findings = [], segments = [], onUsage = null } = {}) {
-  const messages = adjudicationMessages({ filename, locale, purpose, findings, segments });
-  const requestOptions = { temperature: 0.1, timeoutMs: 120_000, maxTokens: 2_000, requestLabel: "一致性终审", responseFormat: { type: "json_object" }, onUsage };
-  const content = await chat(messages, configForRole("main"), requestOptions);
-  const validIndexes = findings.map((_, index) => index);
+export async function adjudicateConsistencyFindingsWithModel({ filename = "", locale = "zh-CN", purpose = "general", findings = [], segments = [], onUsage = null, force = false } = {}) {
+  if (!findings.length) return [];
+  const config = configForRole("main"), model = modelCacheIdentity(config), namespace = "consistency-adjudication-v1";
   const validIds = (Array.isArray(segments) ? segments : []).map((segment) => String(segment.id || ""));
+  const keys = findings.map((finding) => resultCacheKey({
+    prompt: "consistency-adjudication-v1",
+    model,
+    messages: adjudicationMessages({ filename, locale, purpose, findings: [finding], segments })
+  }));
+  const decisions = new Map(), pending = [];
+  for (const [index, key] of keys.entries()) {
+    if (!force) {
+      const cached = await reuseResult(namespace, key, async () => undefined);
+      if (cached.reused) { decisions.set(index, { ...cached.value, index }); continue; }
+    }
+    pending.push(index);
+  }
+  if (!pending.length) return [...decisions.values()].sort((left, right) => left.index - right.index);
+  const pendingFindings = pending.map(index => findings[index]);
+  const messages = adjudicationMessages({ filename, locale, purpose, findings: pendingFindings, segments });
+  const requestOptions = { temperature: 0.1, timeoutMs: 120_000, maxTokens: 2_000, requestLabel: "一致性终审", responseFormat: { type: "json_object" }, onUsage };
+  const validIndexes = pendingFindings.map((_, index) => index);
+  const parse = (content) => parseAdjudicationDecisions(content, { validIndexes, validIds })
+    .map(decision => ({ ...decision, index: pending[decision.index] }));
+  const content = await chat(messages, config, requestOptions);
+  let fresh;
   try {
-    return parseAdjudicationDecisions(content, { validIndexes, validIds });
-  } catch (error) {
+    fresh = parse(content);
+  } catch {
     const retry = await chat([
       ...messages,
       { role: "assistant", content: String(content || "").slice(0, 4_000) || "(空白)" },
       { role: "user", content: '上一个回答不是可解析的严格 JSON。请只重新输出 {"decisions":[]} 这种形状的紧凑 JSON，不要 Markdown 或解释。' }
-    ], configForRole("main"), { temperature: 0, timeoutMs: 60_000, maxTokens: 2_000, requestLabel: "一致性终审格式重试", responseFormat: { type: "json_object" }, onUsage });
-    return parseAdjudicationDecisions(retry, { validIndexes, validIds });
+    ], config, { temperature: 0, timeoutMs: 60_000, maxTokens: 2_000, requestLabel: "一致性终审格式重试", responseFormat: { type: "json_object" }, onUsage });
+    fresh = parse(retry);
   }
+  // 只有每条待审项都拿到合法结论才写入；漏答、重号或格式失败的整批不复用，避免把“没答”固化成“不用改”。
+  const answered = new Set(fresh.map(item => item.index));
+  if (fresh.length === pending.length && answered.size === pending.length) {
+    for (const item of fresh) {
+      const { index: _index, ...decision } = item;
+      await reuseResult(namespace, keys[item.index], async () => decision, { force: true });
+    }
+  }
+  if (!decisions.size) return fresh;
+  for (const item of fresh) decisions.set(item.index, item);
+  return [...decisions.values()].sort((left, right) => left.index - right.index);
 }
 
 /**
@@ -2604,11 +2701,35 @@ export async function learnWorkingTermsWithModel({ source = "", translation = ""
 }
 
 /** 从 TM 整句译例定位术语片段，不能把整个句子的译文当成术语译法。 */
-export async function resolveTermMemoryWithModel(items = []) {
-  const content = await chat(termMemoryMessages(items), configForRole("main"), {
-    temperature: 0, timeoutMs: 120_000, maxTokens: 3_000, requestLabel: "术语 TM 对齐", responseFormat: { type: "json_object" }
-  });
-  return parseTermMemoryAlignment(content, { items });
+export async function resolveTermMemoryWithModel(items = [], { force = false } = {}) {
+  const config = configForRole("main"), messages = termMemoryMessages(items);
+  const key = resultCacheKey({ prompt: "term-tm-alignment-v1", model: modelCacheIdentity(config), messages });
+  let computed = null;
+  const reused = await reuseResult("term-tm-alignment-v1", key, async () => {
+    const content = await chat(messages, config, {
+      temperature: 0, timeoutMs: 120_000, maxTokens: 3_000, requestLabel: "术语 TM 对齐", responseFormat: { type: "json_object" }
+    });
+    computed = parseTermMemoryAlignment(content, { items });
+    const matches = parseModelJsonObject(content)?.matches;
+    const raw = Array.isArray(matches) ? matches : [];
+    const byId = new Map();
+    for (const match of raw) {
+      const id = String(match?.id ?? "");
+      if (!id) continue;
+      byId.set(id, byId.has(id) ? null : match);
+    }
+    const accepted = new Set(computed.map(match => String(match.id)));
+    // 只在模型把每个输入都明确答成“找到”或“不确定”时才缓存；漏答、错答和重复编号都不复用。
+    const complete = items.every(item => {
+      const id = String(item.id), match = byId.get(id);
+      if (!match) return false;
+      if (match.found === false || accepted.has(id)) return true;
+      const confidence = Number(match.confidence);
+      return Number.isFinite(confidence) && confidence < 0.9;
+    });
+    return complete ? computed : undefined;
+  }, { force });
+  return reused.reused ? reused.value : computed;
 }
 
 /** 人工终稿改动了临时译法时，让模型在终稿里找实际写法（逐字校验在解析里做）。 */
@@ -2694,10 +2815,21 @@ export async function translateWithReflection(contextPack, { reflect = true, onU
     // 第一个字就打断了（实测命中率 7.6%），等于把整段 prompt 又付了一次未命中价。
     const reason = firstPass.exhausted ? "上一轮把工具轮次用完了还没给译文" : initial ? "上一轮混入了非译文说明" : "上一轮返回了空白";
     const retryPrefix = firstPass.messages?.length ? firstPass.messages : initialMessages;
-    initial = String(await chat([
+    const retryInput = [
       ...retryPrefix,
       { role: "user", content: `补充要求（${reason}）：不要再调用任何工具，也不要再查阅资料；请只输出这一条的简体中文译文本身。${contextPack.allowLineReflow ? reflowGuidance : "保留原文格式换行。"}` }
-    ], callConfig, { ...initialOptions, requestLabel: initial ? "翻译（非译文重试）" : "翻译（空译文重试）", tools: undefined })).trim();
+    ];
+    // 首轮提供了工具时，补救仍要保留同一份工具声明；声明一删，前缀就从开头失效。
+    // 这里只保留声明、不再执行工具；模型若只回工具调用而没有译文，才另起无工具请求兜底。
+    const canKeepTools = Boolean(toolRunner?.tools?.length);
+    let retried = await chat(retryInput, callConfig, {
+      ...initialOptions, requestLabel: initial ? "翻译（非译文重试）" : "翻译（空译文重试）",
+      ...(canKeepTools ? { tools: toolRunner.tools } : { tools: undefined })
+    });
+    if (canKeepTools && translationOutputIssue(String(retried || "").trim())) {
+      retried = await chat(retryInput, callConfig, { ...initialOptions, requestLabel: "翻译（无工具兜底）", tools: undefined });
+    }
+    initial = String(retried || "").trim();
   }
   initial = requireNonEmptyTranslation(initial, "", "模型");
   if (singlePass || !reflect && !rhymeLike) return { initial, translation: initial, reflection: "" };
@@ -2765,6 +2897,18 @@ async function chooseTranslationCandidate(contextPack, candidates, config, onUsa
   }
 }
 
+function microBatchProofreadFollowup(entries, task) {
+  const hints = entries.flatMap(({ id, hints: items }) => items?.length ? [`条目 ${id}：\n${items.map(item => `- ${item}`).join("\n")}`] : []);
+  return [
+    "接着上面的同一组初译继续校对；沿用前文已给出的原文、语境、规则和初稿，不重新索要原文。",
+    "把上面的初稿当作别人交来的待审稿，逐条从头独立审校，不要因为它是你刚才的回答就放宽标准，也不要只做一两个词的表面改动。发现直译腔、生硬搭配、重复啰唆、不符合角色口吻或漏掉原文信息时，按自然中文整句重写；本来就自然准确的表达保持不动，不做无必要的改写。",
+    task,
+    `本轮需要返回的条目：\n${entries.map(({ id }) => `条目 ID：${id}`).join("\n")}`,
+    ...(hints.length ? ["只影响对应条目的校对提示：", ...hints] : []),
+    '仍按条目 ID 输出严格 JSON：{"translations":[{"id":"原样的条目ID","translation":"该条的完整译文"}]}。每个要求返回的 ID 恰好出现一次。只输出最终 JSON，不输出逐条审查过程。'
+  ].join("\n\n");
+}
+
 /**
  * 执行由服务端风险路由器选定的翻译路线。routePlan 由服务端生成，浏览器
  * 只能请求策略名称，不能把任意模型或密钥注入模型调用。
@@ -2775,10 +2919,23 @@ export async function translateMicroBatchWithModel(entries, { routePlan, toolRun
   const task = [proof ? "逐条核对初稿、原文和规则提示，修正误译、漏译、指代、用词、标记及换行。逐条检查事实确定性、情绪强度、角色口吻、日式语序、搭配和自然度，保留已自然准确的表达；韵文兼顾韵律。" : "翻译这一组连续句段，同一语境下保持人名和术语一致，逐条区分说话人与对象。",
     ...(links.length ? [patternGuidance, `组内同句式 ${JSON.stringify(links)}`] : []),
     '逐 ID 对照当前原文。只有本句实际说出称呼才译出呼语；相邻句、称呼表、角色备注均不能给本句新增人名、称呼或主语。推测事实与评价人物性格须按本句句法和语境区分。按条目 ID 输出严格 JSON：{"translations":[{"id":"原样的条目ID","translation":"该条的完整译文"}]}。每个输入 ID 恰好出现一次。'].join("\n");
-  const messages = await segmentMessages(entries[0].contextPack, referenceSession.toolRunner, part, task, entries, referenceSession);
   const config = configForRole(routePlan?.modelRole, routePlan?.model);
-  const content = await chatWithQaReferences(messages, { temperature: proof ? 0.15 : 0.6, timeoutMs: 75_000, requestLabel: proof ? "小批校对" : "小批翻译" }, referenceSession, config);
-  return parseMicroBatchTranslations(content, entries.map(({ id, contextPack }) => ({ id, source: contextPack.source, terms: [...(contextPack.requiredTerms || []), ...(contextPack.preferredTerms || [])] })), { partial: true });
+  const options = { temperature: proof ? 0.15 : 0.6, timeoutMs: 75_000, requestLabel: proof ? "小批校对" : "小批翻译" };
+  const previous = referenceSession.microBatchTurn || null;
+  delete referenceSession.microBatchTurn;
+  const continueTurn = proof && previous && previous.key === conversationKey(config, referenceSession.toolRunner?.tools || []) ? previous : null;
+  let turn;
+  if (continueTurn) {
+    turn = await sendQaConversation(null, options, referenceSession, config, {
+      transcript: [...continueTurn.transcript, { role: "user", content: microBatchProofreadFollowup(entries, task) }]
+    });
+  } else {
+    const messages = await segmentMessages(entries[0].contextPack, referenceSession.toolRunner, part, task, entries, referenceSession);
+    turn = await sendQaConversation(messages, options, referenceSession, config);
+  }
+  const translations = parseMicroBatchTranslations(turn.content, entries.map(({ id, contextPack }) => ({ id, source: contextPack.source, terms: [...(contextPack.requiredTerms || []), ...(contextPack.preferredTerms || [])] })), { partial: true });
+  if (!proof) referenceSession.microBatchTurn = turn;
+  return translations;
 }
 
 export async function translateWithRoute(contextPack, { routePlan = null, reflect = true, onUsage = null, toolRunner = null, referenceSession = null, singlePass = false } = {}) {
